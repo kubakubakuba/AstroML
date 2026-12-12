@@ -24,9 +24,46 @@ import struct
 from .catalog import RA_BINS, DEC_BINS, NAME_BYTES, tile_bounds, tile_id
 
 # Catalogue IDs shared with astro/core/catalog.h. Order = picker order.
-CATALOGUES = {"M": 1, "NGC": 2, "IC": 3, "C": 4, "B": 5, "Sh2": 6}
-# Preferred display designation: M, C, NGC, IC, Sh2, B.
-PRIORITY = (1, 4, 2, 3, 6, 5)
+CATALOGUES = {"M": 1, "NGC": 2, "IC": 3, "C": 4, "B": 5, "Sh2": 6, "Named": 7}
+# Preferred display designation: M, C, NGC, IC, Sh2, B, then a name only.
+PRIORITY = (1, 4, 2, 3, 6, 5, 7)
+
+# The "Named" picker catalogue: well-known objects by name, numbered in this (alphabetical)
+# order. Weighted to the southern sky, where several showpieces have no Messier number and
+# the Magellanic Clouds none of the usual designations at all. Each entry is
+# (display name, max 23 ASCII characters; OpenNGC name or a designation such as "M42").
+# astro_catalogue_max in astro/core/catalog.c must equal len(NAMED); a test checks it.
+NAMED = (
+    ("47 Tucanae", "NGC0104"),
+    ("Andromeda Galaxy", "M31"),
+    ("Beehive Cluster", "M44"),
+    ("Blue Planetary", "NGC3918"),
+    ("Bug Nebula", "NGC6302"),
+    ("Carina Nebula", "NGC3372"),
+    ("Centaurus A", "NGC5128"),
+    ("Dragons of Ara", "NGC6188"),
+    ("Dumbbell Nebula", "M27"),
+    ("Eagle Nebula", "M16"),
+    ("Gabriela Mistral Nebula", "NGC3324"),
+    ("Helix Nebula", "NGC7293"),
+    ("Jewel Box", "NGC4755"),
+    ("Lagoon Nebula", "M8"),
+    ("Large Magellanic Cloud", "ESO056-115"),
+    ("Omega Centauri", "NGC5139"),
+    ("Orion Nebula", "M42"),
+    ("Pearl Cluster", "NGC3766"),
+    ("Pleiades", "M45"),
+    ("Running Chicken Nebula", "IC2944"),
+    ("Sculptor Galaxy", "NGC0253"),
+    ("Small Magellanic Cloud", "NGC0292"),
+    ("Sombrero Galaxy", "M104"),
+    ("Southern Pinwheel", "M83"),
+    ("Southern Pleiades", "IC2602"),
+    ("Tarantula Nebula", "NGC2070"),
+    ("Triangulum Galaxy", "M33"),
+    ("Trifid Nebula", "M20"),
+    ("Wishing Well Cluster", "NGC3532"),
+)
 # Object types shared with astro/core/catalog.h.
 TYPES = {"G": 1, "GPair": 1, "GTrpl": 1, "GGroup": 1, "OCl": 2, "GCl": 3, "PN": 4,
          "HII": 5, "EmN": 5, "Neb": 5, "RfN": 6, "DrkN": 7, "SNR": 8, "Cl+N": 9,
@@ -150,7 +187,8 @@ def link_duplicate(cat: Catalogue, row: dict, index_by_name: dict) -> None:
         cat.key(CATALOGUES["M"], int(row["M"]), target)
 
 
-def load_openngc(cat: Catalogue, paths: list[pathlib.Path]) -> None:
+def load_openngc(cat: Catalogue, paths: list[pathlib.Path]) -> dict[str, int]:
+    """Returns OpenNGC name -> object index."""
     rows = []
     for path in paths:
         with path.open(newline="", encoding="utf-8") as f:
@@ -166,6 +204,21 @@ def load_openngc(cat: Catalogue, paths: list[pathlib.Path]) -> None:
             index_by_name[row["Name"]] = index
     for row in duplicates:
         link_duplicate(cat, row, index_by_name)
+    return index_by_name
+
+
+def add_named(cat: Catalogue, index_by_name: dict[str, int]) -> None:
+    """Keys the NAMED list as catalogue "Named" 1..n and gives each object that name."""
+    for number, (label, source) in enumerate(NAMED, start=1):
+        if len(label.encode("ascii")) > MAX_NAME:
+            raise ValueError(f"named object {label!r}: longer than {MAX_NAME} characters")
+        ident = designation(source)
+        index = cat.keys.get(ident) if ident else index_by_name.get(source)
+        if index is None:
+            raise ValueError(f"named object {label!r}: {source} not in the catalogue")
+        cat.names.append(label.encode("ascii"))
+        cat.objects[index]["name"] = len(cat.names) - 1
+        cat.key(CATALOGUES["Named"], number, index)
 
 
 def load_barnard(cat: Catalogue, path: pathlib.Path) -> None:
@@ -240,9 +293,10 @@ def write(cat: Catalogue, dest: pathlib.Path) -> None:
 def load(openngc_dir: pathlib.Path, barnard: pathlib.Path,
          sharpless: pathlib.Path) -> Catalogue:
     cat = Catalogue()
-    load_openngc(cat, [openngc_dir / "NGC.csv", openngc_dir / "addendum.csv"])
+    by_name = load_openngc(cat, [openngc_dir / "NGC.csv", openngc_dir / "addendum.csv"])
     load_barnard(cat, barnard)
     load_sharpless(cat, sharpless)
+    add_named(cat, by_name)
     return cat
 
 
@@ -252,9 +306,12 @@ DESIGNATION_FORMATS = {"M": "M{}", "NGC": "NGC {}", "IC": "IC {}", "C": "C {}", 
 
 def companion_entries(cat: Catalogue) -> dict[str, list]:
     """Designation -> [ra, dec, common name] for the companion app's target lookup."""
-    names = {cid: DESIGNATION_FORMATS[name] for name, cid in CATALOGUES.items()}
+    names = {cid: DESIGNATION_FORMATS[name] for name, cid in CATALOGUES.items()
+             if name in DESIGNATION_FORMATS}
     entries = {}
     for (catalogue, num), index in sorted(cat.keys.items()):
+        if catalogue not in names:
+            continue  # "Named" numbers mean nothing outside the camera's picker
         o = cat.objects[index]
         common = cat.names[o["name"]].decode("ascii") if o["name"] else ""
         entries[names[catalogue].format(num)] = [round(o["ra"], 4), round(o["dec"], 4), common]

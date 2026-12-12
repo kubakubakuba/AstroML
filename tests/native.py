@@ -92,7 +92,7 @@ class Scene(C.Structure):
                 ("target_sep", C.c_uint32), ("target_label", C.c_char * 24)]
 
 
-CAT = {"M": 1, "NGC": 2, "IC": 3, "C": 4, "B": 5, "Sh2": 6}
+CAT = {"M": 1, "NGC": 2, "IC": 3, "C": 4, "B": 5, "Sh2": 6, "Named": 7}
 LABEL_STAR, LABEL_DSO, LABEL_CONSTELLATION, LABEL_TARGET = 1, 2, 3, 4
 
 
@@ -244,6 +244,17 @@ class PolarError(C.Structure):
                 ("pole_y_q4", C.c_int32), ("pole_projectable", C.c_int)]
 
 
+class Drift(C.Structure):
+    _fields_ = [("moved", C.c_uint32), ("ra_rate_x10", C.c_int32), ("dec_rate_x10", C.c_int32),
+                ("rate_x10", C.c_int32), ("scale_x100", C.c_int32),
+                ("pixels_per_min_x10", C.c_int32), ("seconds_per_pixel", C.c_int32)]
+
+
+class PolePointer(C.Structure):
+    _fields_ = [("separation", C.c_uint32), ("in_frame", C.c_int),
+                ("tip_x_q4", C.c_int32), ("tip_y_q4", C.c_int32)]
+
+
 VISIBILITY = ("up", "down", "circumpolar", "never rises")
 
 
@@ -265,4 +276,8 @@ def sky_math() -> C.CDLL:
     lib.astro_polar_find_axis.argtypes = [P(Wcs), P(Wcs), C.c_int, C.c_int, P(PolarAxis)]
     lib.astro_polar_measure.argtypes = [P(Wcs), C.c_int32, C.c_int32, P(Site), C.c_int64,
                                         P(PolarError)]
+    lib.astro_drift_measure.argtypes = [P(Wcs), P(Wcs), C.c_int, C.c_int, C.c_int32, C.c_int,
+                                        P(Drift)]
+    lib.astro_polar_point_to_pole.argtypes = [P(Wcs), C.c_int, C.c_int, C.c_int, C.c_int64,
+                                              P(PolePointer)]
     return lib

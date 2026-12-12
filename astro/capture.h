@@ -13,6 +13,8 @@ int astro_capture_display(uint8_t *image);
 
 /* ML/ASTRO/TEST.PGM or TEST<index>.PGM: strict "P5\n360 240\n255\n" header. */
 int astro_capture_test_file(uint8_t *image, int index);
+/* Any ML/ASTRO/<name> with the same strict header (polar replay frames). */
+int astro_capture_pgm(uint8_t *image, const char *name);
 const char *astro_test_file_name(int index);
 
 /* Cheap hash of the displayed playback photo, to notice when the user changes photos. */

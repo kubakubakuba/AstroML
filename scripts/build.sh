@@ -23,7 +23,8 @@ rsync -a --delete --exclude build/ "$REPO/astro/" "$ML/modules/astro/"
 
 # .build/bin provides hostname(1) on systems without inetutils. /usr/bin comes before any venv
 # so the system python3 runs ML's readme2modulestrings.py, which still imports distutils.
-PATH="$REPO/.build/bin:/usr/bin:$PATH" make -C "$ML/modules/astro" ARM_BINPATH="$TOOLCHAIN"
+# .build/pyshim stands in for distutils on Python >= 3.12 (see setup_env.sh).
+PATH="$REPO/.build/bin:/usr/bin:$PATH" PYTHONPATH="$REPO/.build/pyshim" make -C "$ML/modules/astro" ARM_BINPATH="$TOOLCHAIN"
 
 "$REPO/.venv/bin/astroml" cameras check-symbols "$ML/modules/astro/build/astro.dep"
 

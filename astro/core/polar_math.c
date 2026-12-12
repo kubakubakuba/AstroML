@@ -167,3 +167,64 @@ astro_polar_status astro_polar_measure(const astro_wcs *current, int32_t axis_x_
     out->azimuth_error = (int32_t)(((int64_t)azimuth * cos_alt) >> 30);
     return ASTRO_POLAR_OK;
 }
+
+static int ratio_not_greater(int64_t a_num, int64_t a_den, int64_t b_num, int64_t b_den)
+{
+    /* a_num / a_den <= b_num / b_den, all positive. */
+    return a_num * b_den <= b_num * a_den;
+}
+
+astro_polar_status astro_polar_point_to_pole(const astro_wcs *current, int width, int height,
+                                             int north, int64_t seconds, astro_pole_pointer *out)
+{
+    const int32_t centre_x = width * 8; /* Q4 */
+    const int32_t centre_y = height * 8;
+    const int32_t reach_x = centre_x - centre_x / 8; /* keep the tip 1/16 inside the edge */
+    const int32_t reach_y = centre_y - centre_y / 8;
+    uint32_t centre_ra, pole_ra;
+    int32_t centre_dec, pole_dec, pole_x, pole_y;
+    int64_t dx, dy;
+
+    if (!astro_wcs_unproject(current, centre_x, centre_y, &centre_ra, &centre_dec)) {
+        return ASTRO_POLAR_BAD_SOLUTION;
+    }
+    astro_pole_of_date(seconds, north, &pole_ra, &pole_dec);
+    out->separation = astro_separation(centre_ra, centre_dec, pole_ra, pole_dec);
+
+    if (astro_wcs_project(current, pole_ra, pole_dec, &pole_x, &pole_y)) {
+        if (pole_x >= 0 && pole_y >= 0 && pole_x < width * 16 && pole_y < height * 16) {
+            out->in_frame = 1;
+            out->tip_x_q4 = pole_x;
+            out->tip_y_q4 = pole_y;
+            return ASTRO_POLAR_OK;
+        }
+        dx = (int64_t)pole_x - centre_x;
+        dy = (int64_t)pole_y - centre_y;
+    } else {
+        /* Too far to project: the way to either pole from the centre is the local north. */
+        int32_t north_q4[2], east_q4[2];
+        if (!astro_wcs_axes(current, centre_ra, centre_dec, north_q4, east_q4)) {
+            return ASTRO_POLAR_BAD_SOLUTION;
+        }
+        dx = north ? north_q4[0] : -north_q4[0];
+        dy = north ? north_q4[1] : -north_q4[1];
+    }
+    out->in_frame = 0;
+    if (dx == 0 && dy == 0) {
+        return ASTRO_POLAR_BAD_SOLUTION;
+    }
+
+    /* Scale (dx, dy) by the smaller of reach_x / |dx| and reach_y / |dy|. */
+    int64_t adx = abs64(dx), ady = abs64(dy);
+    int64_t num, den;
+    if (ady == 0 || (adx != 0 && ratio_not_greater(reach_x, adx, reach_y, ady))) {
+        num = reach_x;
+        den = adx;
+    } else {
+        num = reach_y;
+        den = ady;
+    }
+    out->tip_x_q4 = centre_x + (int32_t)(dx * num / den);
+    out->tip_y_q4 = centre_y + (int32_t)(dy * num / den);
+    return ASTRO_POLAR_OK;
+}

@@ -45,6 +45,11 @@ static MENU_SELECT_FUNC(start_guide)
     start(ASTRO_ACTION_GUIDE, 1);
 }
 
+static MENU_SELECT_FUNC(start_polar_find)
+{
+    start(ASTRO_ACTION_POLAR_FIND, 1);
+}
+
 static MENU_SELECT_FUNC(start_polar_first)
 {
     start(ASTRO_ACTION_POLAR_FIRST, 1);
@@ -58,6 +63,11 @@ static MENU_SELECT_FUNC(start_polar_second)
 static MENU_SELECT_FUNC(start_polar_adjust)
 {
     start(ASTRO_ACTION_POLAR_ADJUST, 1);
+}
+
+static MENU_SELECT_FUNC(start_polar_drift)
+{
+    start(ASTRO_ACTION_POLAR_DRIFT, 1);
 }
 
 static MENU_SELECT_FUNC(start_autofocus)
@@ -305,14 +315,16 @@ static struct menu_entry astro_menu[] = {
                  .min = 1,
                  .max = ASTRO_CAT_COUNT,
                  .choices = CHOICES("Messier (M)", "NGC", "IC", "Caldwell (C)", "Barnard (B)",
-                                    "Sharpless (Sh2)")},
+                                    "Sharpless (Sh2)", "Named"),
+                 .help = "Named: showpieces by name, e.g. the Magellanic Clouds, Carina."},
                 {.name = "Number",
                  .priv = &astro_cfg_target_number,
                  .min = 1,
                  .max = 110,
                  .unit = UNIT_DEC,
                  .update = target_number_update,
-                 .help = "LEFT/RIGHT: digit, UP/DOWN: value. M 1-110, NGC 1-7840, IC 1-5386."},
+                 .help = "LEFT/RIGHT: digit, UP/DOWN: value. M 1-110, NGC 1-7840, IC 1-5386.",
+                 .help2 = "Named 1-29, alphabetical: the Object line shows the name."},
                 {.name = "Object",
                  .update = target_object_update,
                  .icon_type = IT_ACTION,
@@ -487,8 +499,14 @@ static struct menu_entry astro_menu[] = {
         .select = menu_open_submenu,
         .update = polar_update,
         .help = "Two solves around the RA axis find the mount axis; then adjust alt/az.",
+        .help2 = "North or south pole: from the location, else from where the camera points.",
         .children =
             (struct menu_entry[]){
+                {.name = "0. Find the pole",
+                 .select = start_polar_find,
+                 .icon_type = IT_ACTION,
+                 .help = "Live arrow from the frame centre to the pole. For the faint south pole.",
+                 .help2 = "Aim at altitude = your latitude, due N or S. Q stops."},
                 {.name = "1. Capture A",
                  .select = start_polar_first,
                  .icon_type = IT_ACTION,
@@ -501,7 +519,12 @@ static struct menu_entry astro_menu[] = {
                  .select = start_polar_adjust,
                  .icon_type = IT_ACTION,
                  .help = "Turn the alt/az knobs until the reticle sits in the circle. Q stops.",
-                 .help2 = "Read the location first for altitude/azimuth directions."},
+                 .help2 = "Read the location first. To check: repeat 1 and 2, B shows the error."},
+                {.name = "4. Drift check",
+                 .select = start_polar_drift,
+                 .icon_type = IT_ACTION,
+                 .help = "Tracking on, a few minutes: drift and the longest 1-pixel exposure.",
+                 .help2 = "Dec drift: polar error. RA drift: tracker speed or balance. Q stops."},
                 {.name = "Status", .update = polar_update, .icon_type = IT_ACTION},
                 MENU_EOL,
             },
@@ -521,6 +544,11 @@ static struct menu_entry astro_menu[] = {
                  .max = 5,
                  .choices = CHOICES("TEST.PGM", "TEST1.PGM", "TEST2.PGM", "TEST3.PGM", "RAW1.PGM",
                                     "RAW2.PGM")},
+                {.name = "Polar replay",
+                 .priv = &astro_polar_replay,
+                 .max = 1,
+                 .help = "Polar steps read POLARA/POLARB.PGM instead of Live View, once each.",
+                 .help2 = "For QEMU: astroml fixtures polar. Off after a restart."},
                 MENU_EOL,
             },
     },

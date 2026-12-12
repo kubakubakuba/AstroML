@@ -13,8 +13,17 @@ TOOLCHAIN_URL="https://developer.arm.com/-/media/Files/downloads/gnu/12.3.rel1/b
 mkdir -p "$BUILD/bin"
 
 echo "== Python environment"
-python3 -m venv "$REPO/.venv"
-"$REPO/.venv/bin/pip" install -q -e "$REPO[test]"
+# uv when available (also looked for in ~/.local/bin, where its installer puts it); it
+# fetches a Python too, so no python3-venv package is needed. Otherwise plain venv + pip.
+UV="$(command -v uv || true)"
+[[ -z "$UV" && -x "$HOME/.local/bin/uv" ]] && UV="$HOME/.local/bin/uv"
+if [[ -n "$UV" ]]; then
+    "$UV" venv --quiet --allow-existing "$REPO/.venv"
+    "$UV" pip install --quiet --python "$REPO/.venv/bin/python" -e "$REPO[test,build]"
+else
+    python3 -m venv "$REPO/.venv"
+    "$REPO/.venv/bin/pip" install -q -e "$REPO[test,build]"
+fi
 
 echo "== Magic Lantern $ML_COMMIT"
 if [[ ! -d "$BUILD/magiclantern/.git" ]]; then
@@ -43,10 +52,23 @@ if ! command -v hostname >/dev/null; then
     chmod +x "$BUILD/bin/hostname"
 fi
 
+# ML's readme2modulestrings.py runs on the system python3 and needs distutils.spawn, removed
+# in Python 3.12, and rst2html. Provide both without sudo: a one-function distutils stand-in
+# on PYTHONPATH, and rst2html from the venv's docutils (the `build` extra).
+if ! /usr/bin/python3 -c "import distutils.spawn" 2>/dev/null; then
+    mkdir -p "$BUILD/pyshim/distutils"
+    : > "$BUILD/pyshim/distutils/__init__.py"
+    printf 'import shutil\n\n\ndef find_executable(name):\n    return shutil.which(name)\n' \
+        > "$BUILD/pyshim/distutils/spawn.py"
+fi
+if ! command -v rst2html >/dev/null && ! command -v rst2html.py >/dev/null; then
+    ln -sf "$REPO/.venv/bin/rst2html" "$BUILD/bin/rst2html"
+fi
+
 # One ML build per camera in cameras.toml: its symbol table, and the card ZIP for QEMU.
 for platform in $("$REPO/.venv/bin/astroml" cameras platforms); do
     echo "== Magic Lantern $platform build"
-    PATH="$BUILD/bin:/usr/bin:$PATH" make -C "$BUILD/magiclantern/platform/$platform" \
+    PATH="$BUILD/bin:/usr/bin:$PATH" PYTHONPATH="$BUILD/pyshim" make -C "$BUILD/magiclantern/platform/$platform" \
         ARM_BINPATH="$TOOLCHAIN_BIN" -j"$(nproc)" >"$BUILD/ml-$platform-build.log" 2>&1 ||
         { tail -20 "$BUILD/ml-$platform-build.log"; exit 1; }
     ls -l "$BUILD/magiclantern/platform/$platform/build/magiclantern.zip"

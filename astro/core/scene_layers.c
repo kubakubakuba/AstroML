@@ -249,7 +249,13 @@ int astro_scene_add_dso(scene_ctx *ctx)
         const dso_pick *p = &dso_picks[i];
         char text[ASTRO_NAME_BYTES];
         s->ellipses[s->nellipses++] = p->ellipse;
-        astro_designation(p->object.catalogue, p->object.number, text, sizeof(text));
+        text[0] = 0;
+        if (p->object.catalogue == ASTRO_CAT_NAMED) { /* no designation: the LMC */
+            astro_dso_common_name(ctx->files, &p->object, text, sizeof(text));
+        }
+        if (!text[0]) {
+            astro_designation(p->object.catalogue, p->object.number, text, sizeof(text));
+        }
         if (astro_scene_in_frame(ctx, p->ellipse.x, p->ellipse.y, 0)) {
             int priority =
                 p->rank < DSO_RANK_MAGNITUDE ? PRIORITY_CATALOGUE_DSO : PRIORITY_OTHER_DSO;

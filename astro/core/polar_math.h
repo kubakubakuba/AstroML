@@ -49,4 +49,21 @@ astro_polar_status astro_polar_measure(const astro_wcs *current, int32_t axis_x_
                                        int32_t axis_y_q4, const astro_site *site,
                                        int64_t seconds_since_j2000, astro_polar_error *out);
 
+typedef struct {
+    uint32_t separation; /* frame centre to the pole, 1e-4 degree */
+    int in_frame;        /* the pole falls inside the image */
+    int32_t tip_x_q4;    /* the pole if in frame, else the image edge in its direction */
+    int32_t tip_y_q4;
+} astro_pole_pointer;
+
+/*
+ * Where the celestial pole of date (north != 0: north, else south) lies from the centre of
+ * a solved frame, for aiming the camera before frame A. The south pole has no bright star
+ * near it (sigma Octantis is magnitude 5.4), so the arrow is the practical way to find it.
+ * Off the frame, the tip follows the great circle towards the pole, kept inside the image.
+ */
+astro_polar_status astro_polar_point_to_pole(const astro_wcs *current, int width, int height,
+                                             int north, int64_t seconds_since_j2000,
+                                             astro_pole_pointer *out);
+
 #endif

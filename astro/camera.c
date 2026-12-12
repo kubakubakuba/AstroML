@@ -31,6 +31,11 @@ int astro_sensor_width_x10(void)
     return current->sensor_width_x10;
 }
 
+int astro_image_width_px(void)
+{
+    return current->image_width_px;
+}
+
 const char *astro_q_key(void)
 {
     return current ? current->q_key_name : "Q";

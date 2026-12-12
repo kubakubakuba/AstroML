@@ -9,7 +9,7 @@ import random
 import numpy as np
 import pytest
 
-from native import H, W, PolarAxis, PolarError, Site, Wcs, separation, sky_math
+from native import H, W, PolarAxis, PolarError, PolePointer, Site, Wcs, separation, sky_math
 from test_time_altaz import J2000, altaz_reference, precess_reference
 
 SITE = (50.08, 14.42)  # Prague
@@ -129,3 +129,190 @@ def horizontal_to_j2000(lat, lon, seconds, alt, az) -> np.ndarray:
     ra_date = (gmst_reference(seconds) + lon - math.degrees(ha)) % 360
     ra, dec2000 = precess_reference(seconds, ra_date, math.degrees(dec), inverse=True)
     return unit(ra, dec2000)
+
+
+# ---- southern hemisphere: Octans has no bright pole star, so it must work blind ----
+
+SOUTH_SITE = (-33.87, 151.21)  # Sydney
+
+
+@pytest.mark.parametrize("angle", [30, -60, 90])
+def test_south_axis_recovered(angle):
+    lib = sky_math()
+    rng = random.Random(1000 + angle)
+    for _ in range(10):
+        axis = unit(rng.uniform(0, 360), -90 + rng.uniform(0, 2))
+        first, second = two_frames(axis, rng.uniform(0.5, 3), angle, rng)
+        out = PolarAxis()
+        assert lib.astro_polar_find_axis(C.byref(first), C.byref(second), W, H,
+                                         C.byref(out)) == 0
+        ra, dec = radec(axis)
+        assert out.axis_dec < 0
+        assert separation(out.axis_ra / 1e4, out.axis_dec / 1e4, ra, dec) < 0.01
+        assert abs(abs(out.rotation / 1e4) - abs(angle)) < 0.05
+
+
+@pytest.mark.parametrize("d_alt,d_az", [(0.3, 0.2), (-0.5, -0.4), (0.1, -0.8)])
+def test_south_measure_reports_altitude_and_azimuth_error(d_alt, d_az):
+    """In the south the pole is at azimuth 180: "west" and "lower" must keep their meaning."""
+    lib = sky_math()
+    lat, lon = SOUTH_SITE
+    pole_ra, pole_dec = precess_reference(SECONDS, 0, -90, inverse=True)
+    pole_alt, pole_az = altaz_reference(lat, lon, SECONDS, pole_ra, pole_dec)
+    assert abs(pole_az - 180) < 1 and abs(pole_alt + lat) < 0.5
+
+    axis = horizontal_to_j2000(lat, lon, SECONDS, pole_alt + d_alt,
+                               pole_az + d_az / math.cos(math.radians(pole_alt)))
+    first, second = two_frames(axis, 1.5, 60, random.Random(11))
+    found = PolarAxis()
+    assert lib.astro_polar_find_axis(C.byref(first), C.byref(second), W, H,
+                                     C.byref(found)) == 0
+    err = PolarError()
+    site = Site(round(lat * 1e4), round(lon * 1e4))
+    assert lib.astro_polar_measure(C.byref(second), found.axis_x_q4, found.axis_y_q4,
+                                   C.byref(site), SECONDS, C.byref(err)) == 0
+    assert abs(err.altitude_error / 1e4 - d_alt) < 0.01
+    assert abs(err.azimuth_error / 1e4 - d_az) < 0.01
+    assert abs(err.separation / 1e4 - math.hypot(d_alt, d_az)) < 0.01
+
+
+def test_south_without_site_uses_south_pole():
+    """polar.c passes latitude -1 when only the axis' hemisphere is known."""
+    lib = sky_math()
+    pole_ra, pole_dec = precess_reference(SECONDS, 0, -90, inverse=True)
+    axis = unit(pole_ra + 30, pole_dec + 0.4)
+    first, second = two_frames(axis, 1.0, 45, random.Random(5))
+    found = PolarAxis()
+    assert lib.astro_polar_find_axis(C.byref(first), C.byref(second), W, H,
+                                     C.byref(found)) == 0
+    err = PolarError()
+    assert lib.astro_polar_measure(C.byref(second), found.axis_x_q4, found.axis_y_q4,
+                                   C.byref(Site(-1, 0)), SECONDS, C.byref(err)) == 0
+    expected = separation(*radec(axis), pole_ra, pole_dec)
+    assert 0.3 < expected < 0.5
+    assert abs(err.separation / 1e4 - expected) < 0.01
+
+
+# ---- pointing the way to the pole before frame A ----
+
+def pole_of_date(north: bool) -> tuple[float, float]:
+    return precess_reference(SECONDS, 0, 90 if north else -90, inverse=True)
+
+
+def pointer(lib, wcs, north):
+    out = PolePointer()
+    assert lib.astro_polar_point_to_pole(C.byref(wcs), W, H, int(north), SECONDS,
+                                         C.byref(out)) == 0
+    return out
+
+
+def pixel_of(wcs, ra, dec):
+    x, y = C.c_int32(), C.c_int32()
+    if not sky_math().astro_wcs_project(C.byref(wcs), round(ra * 1e4) % 3600000,
+                                        round(dec * 1e4), C.byref(x), C.byref(y)):
+        return None
+    return x.value / 16, y.value / 16
+
+
+@pytest.mark.parametrize("north", [True, False])
+def test_pointer_marks_the_pole_in_frame(north):
+    lib = sky_math()
+    pra, pdec = pole_of_date(north)
+    rng = random.Random(3)
+    for _ in range(10):
+        # 135 mm: the field is about 15 x 10 degrees, so 2 degrees off stays in frame.
+        forward = rotation(np.cross(unit(pra, pdec), unit(pra + 90, 0)), 2.0) @ unit(pra, pdec)
+        wcs = wcs_from_orientation(*camera(forward, rng.uniform(-180, 180)))
+        out = pointer(lib, wcs, north)
+        assert out.in_frame
+        assert abs(out.separation / 1e4 - 2.0) < 0.01
+        px, py = pixel_of(wcs, pra, pdec)
+        assert math.hypot(out.tip_x_q4 / 16 - px, out.tip_y_q4 / 16 - py) < 0.5
+
+
+@pytest.mark.parametrize("north", [True, False])
+@pytest.mark.parametrize("away", [12.0, 40.0, 85.0, 120.0])
+def test_pointer_points_towards_an_off_frame_pole(north, away):
+    """The tip lies inside the image, and moving the camera a little along the arrow
+    brings it closer to the pole. 85 and 120 degrees are too far to project at all."""
+    lib = sky_math()
+    pra, pdec = pole_of_date(north)
+    pole = unit(pra, pdec)
+    rng = random.Random(int(away) + north)
+    for _ in range(10):
+        side = unit(rng.uniform(0, 360), 0)
+        side -= (side @ pole) * pole
+        forward = rotation(np.cross(pole, side), away) @ pole
+        wcs = wcs_from_orientation(*camera(forward, rng.uniform(-180, 180)))
+        out = pointer(lib, wcs, north)
+        assert not out.in_frame
+        assert abs(out.separation / 1e4 - away) < 0.02
+        tx, ty = out.tip_x_q4 / 16, out.tip_y_q4 / 16
+        assert 0 <= tx < W and 0 <= ty < H
+        assert min(tx, W - tx) < W / 16 + 1 or min(ty, H - ty) < H / 16 + 1  # at the edge
+
+        # The sky under the tip is nearer the pole than the sky under the centre.
+        ra_c, dec_c, ra_t, dec_t = (C.c_uint32(), C.c_int32(), C.c_uint32(), C.c_int32())
+        assert lib.astro_wcs_unproject(C.byref(wcs), W * 8, H * 8, C.byref(ra_c), C.byref(dec_c))
+        assert lib.astro_wcs_unproject(C.byref(wcs), out.tip_x_q4, out.tip_y_q4, C.byref(ra_t),
+                                       C.byref(dec_t))
+        to_pole_centre = separation(ra_c.value / 1e4, dec_c.value / 1e4, pra, pdec)
+        to_pole_tip = separation(ra_t.value / 1e4, dec_t.value / 1e4, pra, pdec)
+        assert to_pole_tip < to_pole_centre - 2.0
+
+
+# ---- refraction: the solved sky is the refracted sky ----
+
+def refraction_deg(alt_deg: float) -> float:
+    """Bennett's formula, apparent altitude, standard conditions."""
+    return 1 / math.tan(math.radians(alt_deg + 7.31 / (alt_deg + 4.4))) / 60
+
+
+def lowering(lat, lon, seconds, direction: np.ndarray, angle_deg: float) -> np.ndarray:
+    """Rotation that lowers points near `direction` by angle_deg in altitude."""
+    zenith = horizontal_to_j2000(lat, lon, seconds, 90, 0)
+    return rotation(np.cross(zenith, direction), angle_deg)
+
+
+@pytest.mark.parametrize("lat,lon,north", [(-33.87, 151.21, False), (50.08, 14.42, True)])
+def test_aligned_axis_points_at_the_refracted_pole(lat, lon, north):
+    """A plate solve maps each pixel to the catalogue position of the star seen there, and
+    refraction lifts what is seen, so the solved position at the axis pixel lies R below where
+    the axis physically points. Aligning that position on the true pole therefore leaves the
+    physical axis on the refracted (apparent) pole, which is where the stars near it appear to
+    turn: right for an unguided tracker, and no extra correction is needed."""
+    lib = sky_math()
+    pole_ra, pole_dec = precess_reference(SECONDS, 0, 90 if north else -90, inverse=True)
+    pole_alt, pole_az = altaz_reference(lat, lon, SECONDS, pole_ra, pole_dec)
+    r = refraction_deg(pole_alt)
+    assert 0.01 < r < 0.03  # 1.5' at Sydney (pole at 34 deg), 0.8' at Prague (50 deg)
+
+    def solved(physical_axis):
+        """Frames A and B as the solver reports them: physical orientation, lowered by R."""
+        true_pole = unit(pole_ra, pole_dec)
+        lower = lowering(lat, lon, SECONDS, true_pole, r)
+        cam = camera(rotation(np.cross(physical_axis, unit(pole_ra + 90, 0)), 1.0) @
+                     physical_axis, 20)
+        turn = rotation(physical_axis, 50)
+        return (wcs_from_orientation(*(lower @ v for v in cam)),
+                wcs_from_orientation(*(lower @ turn @ v for v in cam)))
+
+    def measured(physical_axis):
+        first, second = solved(physical_axis)
+        found = PolarAxis()
+        assert lib.astro_polar_find_axis(C.byref(first), C.byref(second), W, H,
+                                         C.byref(found)) == 0
+        err = PolarError()
+        site = Site(round(lat * 1e4), round(lon * 1e4))
+        assert lib.astro_polar_measure(C.byref(second), found.axis_x_q4, found.axis_y_q4,
+                                       C.byref(site), SECONDS, C.byref(err)) == 0
+        return err
+
+    # Physically on the refracted pole: reported as aligned.
+    apparent_pole = horizontal_to_j2000(lat, lon, SECONDS, pole_alt + r, pole_az)
+    err = measured(apparent_pole)
+    assert err.separation / 1e4 < 0.002  # 7 arcsec
+    # Physically on the true pole: told to raise the axis by R.
+    err = measured(unit(pole_ra, pole_dec))
+    assert abs(err.altitude_error / 1e4 + r) < 0.002
+    assert abs(err.azimuth_error / 1e4) < 0.002

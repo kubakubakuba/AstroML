@@ -25,12 +25,18 @@ MONITOR = RUN_DIR / "monitor"
 # Optional network/storage backends are disabled: the camera needs none of them, and QEMU
 # 4.2.1 no longer compiles against current libnfs and friends.
 CONFIGURE = ["--target-list=arm-softmmu", "--enable-plugins", "--disable-docs", "--enable-vnc",
-             "--enable-gtk", "--disable-vte", "--disable-werror", "--disable-libnfs",
+             "--disable-vte", "--disable-werror", "--disable-libnfs",
              "--disable-libiscsi", "--disable-glusterfs", "--disable-libssh", "--disable-curl",
              "--disable-rbd", "--disable-smartcard", "--disable-usb-redir", "--disable-spice",
              "--disable-xen", "--disable-nettle", "--disable-gnutls", "--disable-gcrypt"]
 DATA_FILES = ("STARS.BIN", "STARS.IDX", "STARS.NAM", "SKY.DIR", "SKY.PAT", "SKY.FLD",
               "DSO.BIN", "DSO.KEY", "DSO.NAM", "CONST.BIN")
+
+
+def qemu_img() -> str:
+    """qemu-img from PATH, else the one `astroml qemu setup` built."""
+    built = paths.QEMU_BUILD / "qemu-img"
+    return shutil.which("qemu-img") or str(built)
 
 
 def run(cmd: list[str], cwd: pathlib.Path | None = None) -> None:
@@ -39,15 +45,23 @@ def run(cmd: list[str], cwd: pathlib.Path | None = None) -> None:
 
 
 @app.command()
-def setup(jobs: int = typer.Option(0, help="make -j (0: all CPUs).")):
+def setup(jobs: int = typer.Option(0, help="make -j (0: all CPUs)."),
+          gtk: bool = typer.Option(None, help="GTK window for `run --display gtk`. Default: "
+                                              "on when the GTK 3 headers are installed.")):
     """Clone qemu-eos (qemu-eos-v4.2.1) and build it into .build/qemu-eos-build."""
     import os
     jobs = jobs or os.cpu_count() or 4
+    if gtk is None:
+        gtk = subprocess.run(["pkg-config", "--exists", "gtk+-3.0"]).returncode == 0
+        if not gtk:
+            typer.echo("GTK 3 headers not found: building headless (run --display none; "
+                       "screenshots via `astroml qemu keys --screenshot`)")
     if not paths.QEMU_SOURCE.exists():
         run(["git", "clone", "--branch", paths.QEMU_BRANCH, "--depth", "1",
              paths.QEMU_REPO_URL, str(paths.QEMU_SOURCE)])
     paths.QEMU_BUILD.mkdir(parents=True, exist_ok=True)
-    run([str(paths.QEMU_SOURCE / "configure"), *CONFIGURE], cwd=paths.QEMU_BUILD)
+    run([str(paths.QEMU_SOURCE / "configure"), *CONFIGURE,
+         "--enable-gtk" if gtk else "--disable-gtk"], cwd=paths.QEMU_BUILD)
     run(["make", f"-j{jobs}"], cwd=paths.QEMU_BUILD)
     run(["make", "plugins"], cwd=paths.QEMU_BUILD)
     plugins = paths.QEMU_BUILD / "arm-softmmu" / "plugins"
@@ -131,14 +145,16 @@ def sd(camera_name: str = CAMERA_OPTION,
        module: pathlib.Path = typer.Option(paths.MODULE_BUILD, help="astro.mo to install."),
        data: pathlib.Path = typer.Option(paths.DATA, help="ML/ASTRO data files."),
        extra: list[pathlib.Path] = typer.Option([], help="Files for ML/ASTRO. Default: the "
-                                                        "synthetic TEST*.PGM and tests/data/*.PGM."),
+                                                        "synthetic TEST*.PGM and POLAR*.PGM "
+                                                        "(astroml fixtures polar), tests/data/*.PGM."),
        dcim: list[pathlib.Path] = typer.Option([], help="Photos for the camera's DCIM folder "
                                                         "(qemu_dcim). Default: IMG_*.JPG.")):
     """Build sd.qcow2/cf.qcow2 with ML, ASTRO.MO (enabled) and its data, for --boot runs."""
     camera = cameras.get(camera_name)
     build = camera_build(camera)
     ml_zip = ml_zip or build / "magiclantern.zip"
-    test_frames = sorted(data.glob("TEST*.PGM")) + sorted((paths.REPO / "tests/data").glob("*.PGM"))
+    test_frames = (sorted(data.glob("TEST*.PGM")) + sorted(data.glob("POLAR*.PGM")) +
+                   sorted((paths.REPO / "tests/data").glob("*.PGM")))
     extra = extra or test_frames
     dcim = dcim or sorted(data.glob("IMG_*.JPG"))
     if not BASE_SD_IMAGE.exists():
@@ -149,7 +165,7 @@ def sd(camera_name: str = CAMERA_OPTION,
     qcow = RUN_DIR / "base.qcow2"
     raw = RUN_DIR / "sd.raw"
     qcow.write_bytes(lzma.open(BASE_SD_IMAGE).read())
-    run(["qemu-img", "convert", "-f", "qcow2", "-O", "raw", str(qcow), str(raw)])
+    run([qemu_img(), "convert", "-f", "qcow2", "-O", "raw", str(qcow), str(raw)])
 
     card = Card(raw)
     install_ml_zip(card, ml_zip)
@@ -171,7 +187,7 @@ def sd(camera_name: str = CAMERA_OPTION,
 
     build.mkdir(parents=True, exist_ok=True)
     sd_image = build / "sd.qcow2"
-    run(["qemu-img", "convert", "-f", "raw", "-O", "qcow2", str(raw), str(sd_image)])
+    run([qemu_img(), "convert", "-f", "raw", "-O", "qcow2", str(raw), str(sd_image)])
     shutil.copy2(sd_image, build / "cf.qcow2")  # some models also expect a CF drive
     raw.unlink()
     qcow.unlink()
@@ -212,12 +228,12 @@ def clear_crash_lock(sd_image: pathlib.Path) -> bool:
     lock is removed before each run. Returns True if one was removed."""
     with tempfile.TemporaryDirectory(dir=paths.BUILD) as tmp:
         raw = pathlib.Path(tmp) / "sd.raw"
-        run(["qemu-img", "convert", "-f", "qcow2", "-O", "raw", str(sd_image), str(raw)])
+        run([qemu_img(), "convert", "-f", "qcow2", "-O", "raw", str(sd_image), str(raw)])
         card = Card(raw)
         removed = subprocess.run(["mdel", "-i", card.image, f"::/{CRASH_LOCK}"],
                                  capture_output=True).returncode == 0
         if removed:
-            run(["qemu-img", "convert", "-f", "raw", "-O", "qcow2", str(raw), str(sd_image)])
+            run([qemu_img(), "convert", "-f", "raw", "-O", "qcow2", str(raw), str(sd_image)])
             shutil.copy2(sd_image, sd_image.with_name("cf.qcow2"))
     return removed
 

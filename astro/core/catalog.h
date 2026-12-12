@@ -14,7 +14,8 @@ enum {
     ASTRO_CAT_C,
     ASTRO_CAT_B,
     ASTRO_CAT_SH2,
-    ASTRO_CAT_COUNT = ASTRO_CAT_SH2
+    ASTRO_CAT_NAMED, /* well-known objects by name (tools/data/dso.py NAMED), e.g. the LMC */
+    ASTRO_CAT_COUNT = ASTRO_CAT_NAMED
 };
 
 /* Highest designation number per catalogue (index 0 unused). */
@@ -71,10 +72,11 @@ typedef struct {
 typedef struct {
     int valid;
     astro_dso object;
-    char label[ASTRO_NAME_BYTES]; /* "M42", "NGC 7000", "Sh2-155" */
+    char label[ASTRO_NAME_BYTES]; /* "M42", "NGC 7000", "Sh2-155", or a Named object's name */
 } astro_target;
 
-/* "M42", "NGC 7000", ... into out (always terminated). */
+/* "M42", "NGC 7000", ... into out (always terminated). Named objects give "#15": their label
+ * is the common name, which needs DSO.NAM (astro_dso_lookup and the overlay read it). */
 void astro_designation(int catalogue, int number, char *out, int size);
 
 const char *astro_dso_type_name(int type);

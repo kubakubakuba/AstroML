@@ -106,6 +106,12 @@ static void run(astro_action action)
         case ASTRO_ACTION_POLAR_SECOND:
             astro_polar_capture(action == ASTRO_ACTION_POLAR_SECOND);
             break;
+        case ASTRO_ACTION_POLAR_FIND:
+            astro_polar_find();
+            break;
+        case ASTRO_ACTION_POLAR_DRIFT:
+            astro_polar_drift();
+            break;
         case ASTRO_ACTION_POLAR_ADJUST:
             astro_polar_adjust();
             break;

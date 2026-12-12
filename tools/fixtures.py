@@ -183,6 +183,114 @@ def make_test_pgm(dest: pathlib.Path = typer.Argument(..., help="Output TEST.PGM
     typer.echo(f"{dest}: RA {ra} Dec {dec} roll {roll} at {focal} mm")
 
 
+# ---- polar alignment replay: two frames turned about a known mount axis ----
+
+J2000_EPOCH = dt.datetime(2000, 1, 1, 12, 0)
+
+
+def _unit(ra_deg: float, dec_deg: float):
+    import numpy as np
+    r, d = np.radians(ra_deg), np.radians(dec_deg)
+    return np.array([np.cos(d) * np.cos(r), np.cos(d) * np.sin(r), np.sin(d)])
+
+
+def _radec(v) -> tuple[float, float]:
+    import numpy as np
+    v = v / np.linalg.norm(v)
+    return float(np.degrees(np.arctan2(v[1], v[0])) % 360), float(np.degrees(np.arcsin(v[2])))
+
+
+def _rotation(axis, angle_deg: float):
+    """Right-handed rotation about `axis` (Rodrigues)."""
+    import numpy as np
+    a = axis / np.linalg.norm(axis)
+    k = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
+    t = np.radians(angle_deg)
+    return np.eye(3) + np.sin(t) * k + (1 - np.cos(t)) * k @ k
+
+
+def pole_of_date(when: dt.datetime, north: bool) -> tuple[float, float]:
+    """J2000 RA/Dec of the celestial pole of date (IAU 1976 precession)."""
+    import numpy as np
+    t = (when - J2000_EPOCH).total_seconds() / (36525 * 86400)
+    zeta, z, theta = (np.radians(a / 3600) for a in (2306.2181 * t + 0.30188 * t * t,
+                                                     2306.2181 * t + 1.09468 * t * t,
+                                                     2004.3109 * t - 0.42665 * t * t))
+
+    def rz(a):
+        return np.array([[np.cos(a), np.sin(a), 0], [-np.sin(a), np.cos(a), 0], [0, 0, 1]])
+
+    def ry(a):
+        return np.array([[np.cos(a), 0, -np.sin(a)], [0, 1, 0], [np.sin(a), 0, np.cos(a)]])
+
+    j2000_to_date = rz(-z) @ ry(theta) @ rz(-zeta)
+    return _radec(j2000_to_date.T @ np.array([0.0, 0.0, 1.0 if north else -1.0]))
+
+
+def _pointing(forward, up) -> tuple[float, float, float]:
+    """(ra, dec, roll) of a camera for render_star_field: image up = sin(roll) E + cos(roll) N."""
+    import numpy as np
+    ra, dec = _radec(forward)
+    r, d = np.radians(ra), np.radians(dec)
+    east = np.array([-np.sin(r), np.cos(r), 0.0])
+    north = np.array([-np.sin(d) * np.cos(r), -np.sin(d) * np.sin(r), np.cos(d)])
+    return ra, dec, float(np.degrees(np.arctan2(up @ east, up @ north)))
+
+
+def polar_frames(axis_ra: float, axis_dec: float, offset: float, turn: float, roll: float,
+                 focal: float) -> list[tuple[float, float, float]]:
+    """Pointings (ra, dec, roll) of a camera `offset` degrees from the mount axis, before and
+    after turning the RA axis by `turn` degrees."""
+    import numpy as np
+    axis = _unit(axis_ra, axis_dec)
+    side = np.cross(axis, _unit(axis_ra + 90, 0))
+    forward = _rotation(side, offset) @ axis
+    ra, dec, _ = _pointing(forward, axis)
+    r, d = np.radians(ra), np.radians(dec)
+    north = np.array([-np.sin(d) * np.cos(r), -np.sin(d) * np.sin(r), np.cos(d)])
+    up = _rotation(forward, -roll) @ north
+    frames = []
+    for angle in (0.0, turn):
+        spin = _rotation(axis, angle)
+        frames.append(_pointing(spin @ forward, spin @ up))
+    return frames
+
+
+def offset_axis(pole_ra: float, pole_dec: float, error: float, angle: float) -> tuple[float, float]:
+    """A mount axis `error` degrees from the pole, towards position angle `angle`."""
+    import numpy as np
+    pole = _unit(pole_ra, pole_dec)
+    toward = _rotation(pole, angle) @ np.cross(pole, _unit(pole_ra + 90, 0))
+    return _radec(_rotation(toward, error) @ pole)
+
+
+@app.command("polar")
+def make_polar_pgms(dest: pathlib.Path = typer.Argument(..., help="Folder for POLARA/POLARB.PGM"),
+                    stars: pathlib.Path = typer.Option(pathlib.Path(".astro-data/STARS.BIN")),
+                    south: bool = typer.Option(True, "--south/--north", help="Which pole."),
+                    error: float = typer.Option(0.5, help="Mount axis to pole, degrees."),
+                    angle: float = typer.Option(30.0, help="Direction of that error, degrees."),
+                    turn: float = typer.Option(50.0, help="RA turn between A and B, degrees."),
+                    offset: float = typer.Option(2.0, help="Camera to mount axis, degrees."),
+                    roll: float = typer.Option(20.0, help="Camera roll, degrees."),
+                    focal: float = typer.Option(135.0, help="Lens focal length, mm."),
+                    when: dt.datetime = typer.Option("2026-12-13T12:00:00",
+                                                     help="UTC date for the pole of date.")):
+    """POLARA.PGM and POLARB.PGM: the sky near a pole before and after turning the RA axis of
+    a mount whose axis misses the pole by --error. For `Developer > Polar replay` (QEMU)."""
+    pole = pole_of_date(when, north=not south)
+    axis = offset_axis(*pole, error, angle)
+    dest.mkdir(parents=True, exist_ok=True)
+    for name, (ra, dec, r) in zip(("POLARA.PGM", "POLARB.PGM"),
+                                  polar_frames(*axis, offset, turn, roll, focal)):
+        image = render_star_field(stars, ra, dec, r, focal, maglim=7.0)
+        (dest / name).write_bytes(b"P5\n360 240\n255\n" + image.tobytes())
+        typer.echo(f"{dest / name}: RA {ra:.3f} Dec {dec:.3f} roll {r:.1f} at {focal:g} mm")
+    typer.echo(f"axis RA {axis[0]:.4f} Dec {axis[1]:.4f}: {error:g} deg from the "
+               f"{'south' if south else 'north'} pole of {when:%Y-%m-%d}; expect "
+               f"\"{error:.2f} deg off\" in Adjust")
+
+
 TAG_COMPRESSION, TAG_STRIP_OFFSET, TAG_STRIP_BYTES = 0x0103, 0x0111, 0x0117
 JPEG_COMPRESSION = 6
 DISPLAY_SIZE = (720, 480)  # the 6D's playback buffer; the module averages 2x2 blocks

@@ -41,7 +41,7 @@ def test_repository_config_is_valid():
 
 def test_header_rows(tmp_path):
     text = cameras.header_text(cameras.load(write(tmp_path, GOOD)))
-    assert '{"6D", "1.1.6", 358, 32, "LCD light", "Q"},' in text
+    assert '{"6D", "1.1.6", 358, 5472, 32, "LCD light", "Q"},' in text
 
 
 @pytest.mark.parametrize("change,message", [

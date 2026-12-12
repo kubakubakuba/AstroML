@@ -76,9 +76,13 @@ const char *astro_test_file_name(int index)
 
 int astro_capture_test_file(uint8_t *image, int index)
 {
+    return astro_capture_pgm(image, astro_test_file_name(index));
+}
+
+int astro_capture_pgm(uint8_t *image, const char *name)
+{
     char header[PGM_HEADER_BYTES];
     astro_card_file f;
-    const char *name = astro_test_file_name(index);
 
     if (!astro_card_open(&f, name)) {
         astro_set_status("%s not found", name);

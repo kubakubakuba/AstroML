@@ -10,11 +10,11 @@
 #define DSO_HEADER_SIZE 24
 #define NAME_HEADER     16
 
-const uint16_t astro_catalogue_max[ASTRO_CAT_COUNT + 1] = {0, 110, 7840, 5386, 109, 370, 313};
+const uint16_t astro_catalogue_max[ASTRO_CAT_COUNT + 1] = {0, 110, 7840, 5386, 109, 370, 313, 29};
 
 void astro_designation(int catalogue, int number, char *out, int size)
 {
-    static const char *const prefixes[] = {"?", "M", "NGC ", "IC ", "C ", "B ", "Sh2-"};
+    static const char *const prefixes[] = {"?", "M", "NGC ", "IC ", "C ", "B ", "Sh2-", "#"};
     const char *prefix =
         (catalogue >= 1 && catalogue <= ASTRO_CAT_COUNT) ? prefixes[catalogue] : prefixes[0];
     char digits[8];
@@ -122,7 +122,12 @@ int astro_dso_lookup(const astro_sky_files *files, int catalogue, int number, as
             if (record >= (uint32_t)count || !read_dso_record(files, record, &out->object)) {
                 return -1;
             }
-            astro_designation(catalogue, number, out->label, sizeof(out->label));
+            if (catalogue == ASTRO_CAT_NAMED) {
+                astro_dso_common_name(files, &out->object, out->label, sizeof(out->label));
+            }
+            if (!out->label[0]) {
+                astro_designation(catalogue, number, out->label, sizeof(out->label));
+            }
             out->valid = 1;
             return 1;
         }

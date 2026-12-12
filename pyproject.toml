@@ -12,6 +12,7 @@ dependencies = ["typer>=0.12", "numpy", "scipy", "pillow"]
 
 [project.optional-dependencies]
 test = ["pytest"]
+build = ["docutils"]  # rst2html for Magic Lantern's module build
 
 [project.scripts]
 astroml = "tools.cli:app"

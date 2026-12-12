@@ -77,6 +77,17 @@ def test_north_pole_is_covered(stars, focal):
     assert solved >= 0.85 * attempted, f"{solved}/{attempted} at {focal} mm near the pole"
 
 
+@pytest.mark.parametrize("focal", [85, 135, 200, 300])
+def test_south_pole_is_covered(stars, focal):
+    """Southern polar alignment points into Octans, which is sparse and has no bright star."""
+    lib = open_index("polar", DATA)
+    solved, attempted, wrong = run_frames(lib, stars, focal, 20, random.Random(-focal),
+                                          dec_range=(-90.0, -88.0))
+    assert wrong == 0
+    assert attempted >= 15
+    assert solved >= 0.85 * attempted, f"{solved}/{attempted} at {focal} mm near the south pole"
+
+
 @pytest.mark.skipif(not (REFERENCE_DATA / "SKY.DIR").exists(), reason="no reference index")
 def test_polar_layout_beats_original_at_the_pole(stars):
     """The original bands stop at +84.6..85.4 degrees for narrow fields: at 300 mm near the

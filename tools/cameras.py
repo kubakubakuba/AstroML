@@ -107,10 +107,12 @@ def _c_string(text: str) -> str:
 def header_text(cameras: dict[str, Camera]) -> str:
     rows = "\n".join(
         f"    {{{_c_string(c.model)}, {_c_string(c.firmware)}, {c.sensor_width_x10}, "
+        f"{c.image_width_px}, "
         f"{c.focus_key}, {_c_string(c.focus_key_name)}, {_c_string(c.q_key_name)}}},"
         for c in cameras.values())
     return ("/* Generated from cameras.toml by `astroml cameras header`. Do not edit. */\n"
-            "/* model, firmware, sensor width (0.1 mm), raw focus key or -1, its name, Q key name */\n"
+            "/* model, firmware, sensor width (0.1 mm), photo width (px), raw focus key or -1, its "
+            "name, Q key name */\n"
             f"{rows}\n")
 
 
