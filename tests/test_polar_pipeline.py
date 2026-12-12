@@ -12,7 +12,8 @@ import pytest
 from native import (DATA, MAX_STARS, H, W, PolarAxis, PolarError, PolePointer, Site, SkySolution,
                     Star, port_instance, separation, sky_math)
 from test_time_altaz import J2000, precess_reference
-from tools.fixtures import offset_axis, pole_of_date, polar_frames, render_star_field
+from tools.fixtures import (offset_axis, pole_of_date, polar_frames, render_liveview,
+                            render_star_field)
 
 pytestmark = pytest.mark.skipif(not (DATA / "SKY.DIR").exists(),
                                 reason="data missing: run `astroml data all`")
@@ -30,9 +31,10 @@ def lib():
     return lib
 
 
-def solve(lib, pointing, focal):
+def solve(lib, pointing, focal, realistic=False, seed=1):
     ra, dec, roll = pointing
-    image = render_star_field(DATA / "STARS.BIN", ra, dec, roll, focal, maglim=7.0)
+    image = (render_liveview(DATA / "STARS.BIN", ra, dec, roll, focal, seed=seed) if realistic
+             else render_star_field(DATA / "STARS.BIN", ra, dec, roll, focal, maglim=7.0))
     buffer = C.create_string_buffer(image.tobytes(), W * H)
     stars = (Star * MAX_STARS)()
     count = lib.harness_detect(buffer, W, H, W, stars, MAX_STARS)
@@ -50,16 +52,19 @@ def test_fixture_pole_of_date_matches_reference(north):
     assert separation(ra, dec, ref_ra, ref_dec) < 0.0005
 
 
-@pytest.mark.parametrize("north,focal,error,angle,turn", [
-    (False, 135, 0.5, 30, 50),    # the Octans case
-    (False, 85, 1.5, 200, -40),
-    (False, 200, 0.2, 120, 70),
-    (True, 135, 0.8, 300, 45),
+@pytest.mark.parametrize("north,focal,error,angle,turn,realistic", [
+    (False, 135, 0.5, 30, 50, False),   # the Octans case
+    (False, 85, 1.5, 200, -40, False),
+    (False, 200, 0.2, 120, 70, False),
+    (True, 135, 0.8, 300, 45, False),
+    (False, 135, 0.5, 30, 50, True),    # Octans in Live View-style frames (6D, 135 mm f/2)
+    (False, 135, 2.0, 250, -60, True),
 ])
-def test_rendered_polar_alignment(lib, north, focal, error, angle, turn):
+def test_rendered_polar_alignment(lib, north, focal, error, angle, turn, realistic):
     axis = offset_axis(*pole_of_date(WHEN, north), error, angle)
     a, b = polar_frames(*axis, 2.0, turn, 20.0, focal)
-    first, second = solve(lib, a, focal).wcs, solve(lib, b, focal).wcs
+    first = solve(lib, a, focal, realistic, seed=11).wcs
+    second = solve(lib, b, focal, realistic, seed=12).wcs
 
     math_lib = sky_math()
     found = PolarAxis()

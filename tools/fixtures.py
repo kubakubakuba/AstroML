@@ -168,6 +168,87 @@ def render_star_field(stars_bin: pathlib.Path, ra: float, dec: float, roll: floa
     return np.clip(image, 0, 255).astype(np.uint8)
 
 
+def render_liveview(stars_bin: pathlib.Path, ra: float, dec: float, roll: float,
+                    focal_mm: float = 135.0, sensor_mm: float = 35.8, maglim: float = 7.0,
+                    seed: int = 1, sky: float = 28.0, gradient: float = 22.0,
+                    gradient_angle: float = 70.0, vignetting: float = 0.45, coma: float = 0.6,
+                    noise: float = 6.0, hot_pixels: int = 25):
+    """360x240 frame as the module sees 6D Live View through a fast lens (e.g. Samyang 135 f/2
+    wide open): rendered on the 720x480 Live View buffer and averaged 2x2 like capture.c, with
+    a sky-glow gradient, vignetting, stars stretched radially towards the corners (coma),
+    high-gain noise, clipping and hot pixels. Harder than render_star_field, still no real
+    optics: a stand-in until a real frame is available."""
+    import numpy as np
+
+    width, height = 720, 480
+    raw = np.frombuffer(stars_bin.read_bytes()[16:],
+                        dtype=[("ra", "<u4"), ("dec", "<i4"), ("mag", "<u2"), ("name", "<u2")])
+    mag = raw["mag"] / 10 - 5
+    keep = mag <= maglim + 0.5
+    a = np.radians(raw["ra"][keep] / 1e4)
+    d = np.radians(raw["dec"][keep] / 1e4)
+    mag = mag[keep]
+    a0, d0 = np.radians(ra), np.radians(dec)
+    cosc = np.sin(d0) * np.sin(d) + np.cos(d0) * np.cos(d) * np.cos(a - a0)
+    front = cosc > 0.2
+    xi = np.cos(d) * np.sin(a - a0) / cosc
+    eta = (np.cos(d0) * np.sin(d) - np.sin(d0) * np.cos(d) * np.cos(a - a0)) / cosc
+    cr, sr = np.cos(np.radians(roll)), np.sin(np.radians(roll))
+    k = width * focal_mm / sensor_mm
+    x = width / 2 - k * (xi * cr - eta * sr)
+    y = height / 2 - k * (xi * sr + eta * cr)
+    inside = front & (x > -8) & (x < width + 8) & (y > -8) & (y < height + 8)
+
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:height, 0:width].astype(float)
+    cx, cy = (xx - width / 2) / (width / 2), (yy - height / 2) / (height / 2)
+    r2 = (cx * cx + cy * cy) / 2  # 1 in the corners
+    falloff = 1 - vignetting * r2
+    t = np.radians(gradient_angle)
+    glow = sky + gradient * (0.5 + 0.5 * (cx * np.cos(t) + cy * np.sin(t)))
+    signal = glow * falloff
+
+    # Mag 7 just clears the noise (about 3.5 sigma at the peak); bright stars clip.
+    amplitude = 3.5 * noise * 10 ** (0.4 * 7.0)
+    sigma = 1.1
+    for sx, sy, m in zip(x[inside], y[inside], mag[inside]):
+        rx, ry = (sx - width / 2) / (width / 2), (sy - height / 2) / (height / 2)
+        rr = np.hypot(rx, ry) / np.sqrt(2)
+        s_rad, s_tan = sigma * (1 + coma * rr * rr), sigma
+        ux, uy = (rx / (rr * np.sqrt(2)), ry / (rr * np.sqrt(2))) if rr > 1e-6 else (1.0, 0.0)
+        y0, y1 = max(0, int(sy) - 9), min(height, int(sy) + 10)
+        x0, x1 = max(0, int(sx) - 9), min(width, int(sx) + 10)
+        if y0 >= y1 or x0 >= x1:
+            continue
+        dx, dy = xx[y0:y1, x0:x1] - sx, yy[y0:y1, x0:x1] - sy
+        along, across = dx * ux + dy * uy, -dx * uy + dy * ux
+        peak = amplitude * 10 ** (-0.4 * m) * (1 - vignetting * rr * rr)
+        signal[y0:y1, x0:x1] += peak * np.exp(-along ** 2 / (2 * s_rad ** 2) -
+                                              across ** 2 / (2 * s_tan ** 2))
+    image = signal + rng.normal(0, 1, signal.shape) * np.sqrt(noise ** 2 + 0.15 * signal)
+    hot = rng.integers(0, width * height, hot_pixels)
+    image.flat[hot] = rng.uniform(180, 255, hot_pixels)
+    image = np.clip(image, 0, 255)
+    # capture.c: each analysis pixel averages a 2x2 block of the Live View buffer.
+    small = image.reshape(height // 2, 2, width // 2, 2).mean(axis=(1, 3))
+    return np.floor(small).astype(np.uint8)
+
+
+@app.command("liveview")
+def make_liveview_pgm(dest: pathlib.Path = typer.Argument(..., help="Output .PGM"),
+                      stars: pathlib.Path = typer.Option(pathlib.Path(".astro-data/STARS.BIN")),
+                      ra: float = typer.Option(300.0, help="Frame centre RA, degrees."),
+                      dec: float = typer.Option(-88.5, help="Frame centre Dec, degrees."),
+                      roll: float = typer.Option(20.0, help="Image rotation, degrees."),
+                      focal: float = typer.Option(135.0, help="Lens focal length, mm."),
+                      maglim: float = typer.Option(7.0, help="Faintest star drawn."),
+                      seed: int = typer.Option(1, help="Noise seed.")):
+    """Realistic synthetic Live View frame (default: Octans near the south pole, 135 mm)."""
+    image = render_liveview(stars, ra, dec, roll, focal, maglim=maglim, seed=seed)
+    dest.write_bytes(b"P5\n360 240\n255\n" + image.tobytes())
+    typer.echo(f"{dest}: RA {ra} Dec {dec} roll {roll} at {focal} mm, Live View style")
+
+
 @app.command("pgm")
 def make_test_pgm(dest: pathlib.Path = typer.Argument(..., help="Output TEST.PGM"),
                   stars: pathlib.Path = typer.Option(pathlib.Path(".astro-data/STARS.BIN")),
@@ -275,7 +356,9 @@ def make_polar_pgms(dest: pathlib.Path = typer.Argument(..., help="Folder for PO
                     roll: float = typer.Option(20.0, help="Camera roll, degrees."),
                     focal: float = typer.Option(135.0, help="Lens focal length, mm."),
                     when: dt.datetime = typer.Option("2026-12-13T12:00:00",
-                                                     help="UTC date for the pole of date.")):
+                                                     help="UTC date for the pole of date."),
+                    realistic: bool = typer.Option(True, help="Live View style (noise, "
+                                                              "gradient, vignetting, hot pixels).")):
     """POLARA.PGM and POLARB.PGM: the sky near a pole before and after turning the RA axis of
     a mount whose axis misses the pole by --error. For `Developer > Polar replay` (QEMU)."""
     pole = pole_of_date(when, north=not south)
@@ -283,7 +366,8 @@ def make_polar_pgms(dest: pathlib.Path = typer.Argument(..., help="Folder for PO
     dest.mkdir(parents=True, exist_ok=True)
     for name, (ra, dec, r) in zip(("POLARA.PGM", "POLARB.PGM"),
                                   polar_frames(*axis, offset, turn, roll, focal)):
-        image = render_star_field(stars, ra, dec, r, focal, maglim=7.0)
+        image = (render_liveview(stars, ra, dec, r, focal, seed=len(name) + int(turn))
+                 if realistic else render_star_field(stars, ra, dec, r, focal, maglim=7.0))
         (dest / name).write_bytes(b"P5\n360 240\n255\n" + image.tobytes())
         typer.echo(f"{dest / name}: RA {ra:.3f} Dec {dec:.3f} roll {r:.1f} at {focal:g} mm")
     typer.echo(f"axis RA {axis[0]:.4f} Dec {axis[1]:.4f}: {error:g} deg from the "
