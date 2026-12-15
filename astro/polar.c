@@ -13,6 +13,8 @@
  */
 #include <dryos.h>
 #include <bmp.h>
+#include <menu.h>
+#include <module.h>
 #include <notify_box.h>
 #include "core/drift.h"
 #include "core/polar_math.h"
@@ -22,6 +24,8 @@
 #include "live.h"
 #include "location.h"
 #include "polar.h"
+#include "result_view.h"
+#include "sdcard.h"
 #include "solve_actions.h"
 #include "state.h"
 #include "worker.h"
@@ -30,8 +34,9 @@
 #define SOLVE_BUDGET_MS 30000
 #define NOTIFY_MS       5000
 #define HUD_TEXT        96
-#define GOOD_ENOUGH     50 /* 1e-4 degree: 18 arcsec */
-#define DRIFT_MIN_S     30 /* shorter baselines are dominated by solve noise */
+#define GOOD_ENOUGH     50   /* 1e-4 degree: 18 arcsec */
+#define DRIFT_MIN_S     30   /* shorter baselines are dominated by solve noise */
+#define DRIFT_PHOTO_MS  5000 /* the drift result stays on screen before the next photo */
 
 /* Replay frames, written by `astroml fixtures polar`. */
 #define REPLAY_A "POLARA.PGM"
@@ -39,14 +44,24 @@
 
 int astro_polar_replay;
 
+/* Where frames come from. The axis is a pixel position, so A, B, Adjust and Drift must all use
+ * the same source: Live View and playback buffers need not crop the sensor alike. */
+enum { SOURCE_LIVEVIEW = ASTRO_POLAR_LIVEVIEW, SOURCE_PHOTO = ASTRO_POLAR_PHOTO, SOURCE_REPLAY };
+
 static struct {
     int step;
+    int source;    /* of frame A */
+    int first_fov; /* frame A's field width, centidegrees */
     astro_wcs first;
     astro_polar_axis axis;
     char summary[64];
-    char text[HUD_TEXT]; /* the last HUD line, repeated in a NotifyBox when replaying */
-    int arrow_drawn;
-    int32_t arrow[4]; /* arrow start and end pixels last drawn, Q4 */
+    char text[HUD_TEXT]; /* the last HUD line; the caption of the replay screen */
+    int text_color;
+    volatile int session; /* photo/replay loop waiting for SET (next frame) or Q */
+    volatile int next;
+    int offscreen; /* replay: keep the arrow and text for the result screen, draw nothing */
+    int guide_drawn;
+    astro_polar_guide guide; /* last drawn, so it can be erased exactly */
 } polar;
 
 static struct {
@@ -81,19 +96,93 @@ const char *astro_polar_summary(void)
     return polar.summary;
 }
 
-static void show(int color)
+static int current_source(void)
 {
-    astro_hud(polar.text, color);
+    if (astro_polar_replay) {
+        return SOURCE_REPLAY;
+    }
+    return astro_cfg_polar_source == ASTRO_POLAR_PHOTO ? SOURCE_PHOTO : SOURCE_LIVEVIEW;
 }
 
-/* Live View after a settling delay, or the replay file. */
+/* The axis from A and B only holds for frames from the same source. */
+static int same_source_as_a(void)
+{
+    if (polar.source == current_source()) {
+        return 1;
+    }
+    astro_set_status("Source changed since A: capture A and B again");
+    return 0;
+}
+
+/* ML/ASTRO/POLAR.LOG: one line per polar frame with everything needed to recompute it on a
+ * desktop (full WCS, time, site, axis), for checking a session that went wrong at the sky. */
+#define POLAR_LOG "POLAR.LOG"
+
+static void log_frame(const char *step, const astro_solve_result *r)
+{
+    const astro_wcs *w = &r->sky.wcs;
+    astro_site site;
+    int have_site = astro_location_site(&site);
+
+    astro_card_append_line(
+        POLAR_LOG, "%s t=%d utcoff=%d site=%d,%d,%d src=%d fov=%d n=%d wcs=%d,%d,%d,%d,%d,%d,%d,%d",
+        step, (int)astro_now_utc(), astro_cfg_utc_offset, have_site, have_site ? site.latitude : 0,
+        have_site ? site.longitude : 0, current_source(), r->sky.fov_cdeg, r->sky.matched,
+        (int)w->ra0, (int)w->dec0, (int)w->m_q24[0], (int)w->m_q24[1], (int)w->m_q24[2],
+        (int)w->m_q24[3], (int)w->t_q16[0], (int)w->t_q16[1]);
+}
+
+/* Every frame must share A's pixel geometry, or the axis pixel means nothing. A photo the
+ * camera tags as portrait (Auto rotate on, camera rolled past ~45 degrees by the RA turn) is
+ * shown rotated and shrunk in playback: its field width per 360 pixels jumps by ~1.5x. */
+#define SCALE_TOLERANCE 20 /* 1/20: 5 % */
+
+static int same_scale_as_a(const astro_solve_result *result)
+{
+    int a = polar.first_fov;
+    int difference = result->sky.fov_cdeg - a;
+    if (!a || SCALE_TOLERANCE * (difference < 0 ? -difference : difference) <= a) {
+        return 1;
+    }
+    astro_set_status("Image scale changed: set Auto rotate Off, redo A and B");
+    return 0;
+}
+
+/* "   Q: stop" on the Live View HUD; the full-screen view shows its own key line. */
+static const char *stop_hint(void)
+{
+    static char hint[16];
+    if (polar.offscreen) {
+        return "";
+    }
+    snprintf(hint, sizeof(hint), "   %s: stop", astro_q_key());
+    return hint;
+}
+
+static void show(int color)
+{
+    polar.text_color = color;
+    if (!polar.offscreen) {
+        astro_hud(polar.text, color);
+    }
+}
+
+/* Live View after a settling delay, a photo, or the replay file. Photos and replay frames are
+ * also kept for the full-screen view. */
 static int capture_and_solve(astro_solve_result *result, const char *replay_file)
 {
     uint8_t *image = astro_image();
+    int source = current_source();
 
-    if (astro_polar_replay) {
-        if (!astro_capture_pgm(image, replay_file)) {
+    if (source != SOURCE_LIVEVIEW) {
+        int read = source == SOURCE_REPLAY ? astro_capture_pgm(image, replay_file)
+                                           : astro_capture_photo(image);
+        if (!read) {
             return 0; /* status set by the reader */
+        }
+        if (!astro_result_keep_frame(image)) {
+            astro_set_status("Out of RAM for the polar view");
+            return 0;
         }
     } else {
         if (!astro_liveview_ready()) {
@@ -150,14 +239,27 @@ void astro_polar_capture(int second)
 
     if (second && polar.step < 1) {
         astro_set_status("Capture frame A first");
+    } else if (second && !same_source_as_a()) {
+        /* status set */
     } else if (capture_and_solve(&result, second ? REPLAY_B : REPLAY_A)) {
+        if (second) {
+            log_frame("B", &result);
+        }
         if (!second) {
+            astro_card_append_line(POLAR_LOG, "---- new session");
+            log_frame("A", &result);
             polar.first = result.sky.wcs;
+            polar.first_fov = result.sky.fov_cdeg;
+            polar.source = current_source();
             polar.step = 1;
             astro_set_status("A solved. Rotate RA 30-90 deg, then capture B");
-        } else {
+        } else if (same_scale_as_a(&result)) {
             astro_polar_status status = astro_polar_find_axis(
                 &polar.first, &result.sky.wcs, ASTRO_IMAGE_WIDTH, ASTRO_IMAGE_HEIGHT, &polar.axis);
+            astro_card_append_line(POLAR_LOG, "AXIS status=%d radec=%d,%d rot=%d px=%d,%d",
+                                   (int)status, (int)polar.axis.axis_ra, (int)polar.axis.axis_dec,
+                                   (int)polar.axis.rotation, (int)polar.axis.axis_x_q4,
+                                   (int)polar.axis.axis_y_q4);
             if (status == ASTRO_POLAR_OK) {
                 astro_polar_error error;
                 astro_site site;
@@ -181,87 +283,152 @@ void astro_polar_capture(int second)
             }
         }
     }
-    NotifyBox(NOTIFY_MS, "Polar: %s", astro_status());
+    astro_notify(NOTIFY_MS, "Polar: %s", astro_status());
 }
 
 /* "Alt: lower 0.25  Az: move west 0.10  (0.27 deg off)". */
-static void correction_text(const astro_polar_error *e, int have_site, char *out, int size)
+/* "Alt UP 0.25  Az LEFT 0.10 (east)  0.27 off": up/down and left/right as seen standing
+ * behind the mount, facing the pole, for the knobs; the compass word as a cross-check. */
+static void correction_text(const astro_polar_error *e, const astro_polar_moves *moves,
+                            int have_site, char *out, int size)
 {
     int alt = e->altitude_error < 0 ? -e->altitude_error : e->altitude_error;
     int az = e->azimuth_error < 0 ? -e->azimuth_error : e->azimuth_error;
     int off = (int)e->separation;
 
     if (e->separation < GOOD_ENOUGH) {
-        snprintf(out, size, "ALIGNED (%d arcsec)   %s: stop", off * 36 / 100, astro_q_key());
+        snprintf(out, size, "ALIGNED (%d arcsec)%s", off * 36 / 100, stop_hint());
     } else if (!have_site) {
         snprintf(out, size, "%d.%02d deg off: move to the circle  (set location)", off / 10000,
                  off / 100 % 100);
     } else {
-        snprintf(out, size, "Alt: %s %d.%02d  Az: %s %d.%02d  (%d.%02d off)",
-                 e->altitude_error > 0 ? "lower" : "raise", alt / 10000, alt / 100 % 100,
-                 e->azimuth_error > 0 ? "west" : "east", az / 10000, az / 100 % 100, off / 10000,
-                 off / 100 % 100);
+        snprintf(out, size, "Alt %s %d.%02d  Az %s %d.%02d (%s)  %d.%02d off",
+                 moves->raise ? "UP" : "DOWN", alt / 10000, alt / 100 % 100,
+                 moves->turn_left ? "LEFT" : "RIGHT", az / 10000, az / 100 % 100,
+                 moves->toward_east ? "east" : "west", off / 10000, off / 100 % 100);
     }
 }
 
-static void paint_arrow(int color)
+/* Erases the previous guide, then draws `guide` (NULL: none). Call under BMP_LOCK. Offscreen
+ * (photo/replay) it is only kept, for the full-screen view. */
+static void replace_guide(const astro_polar_guide *guide)
 {
-    astro_draw_arrow(&astro_liveview_map, polar.arrow[0], polar.arrow[1], polar.arrow[2],
-                     polar.arrow[3], color);
+    if (polar.guide_drawn && !polar.offscreen) {
+        astro_draw_polar_guide(&astro_liveview_map, &polar.guide, ASTRO_POLAR_ARROW_COLOR, 1);
+    }
+    polar.guide_drawn = guide != NULL;
+    if (guide) {
+        polar.guide = *guide;
+        if (!polar.offscreen) {
+            astro_draw_polar_guide(&astro_liveview_map, guide, ASTRO_POLAR_ARROW_COLOR, 0);
+        }
+    }
 }
 
-/* Erases the previous arrow, then draws one from (x, y) to (to_x, to_y) if `show_it`.
- * Call under BMP_LOCK. */
-static void replace_arrow(int show_it, int32_t x, int32_t y, int32_t to_x, int32_t to_y)
+static void erase_guide(void)
 {
-    if (polar.arrow_drawn) {
-        paint_arrow(COLOR_EMPTY);
+    if (polar.guide_drawn) {
+        BMP_LOCK(
+            astro_draw_polar_guide(&astro_liveview_map, &polar.guide, ASTRO_POLAR_ARROW_COLOR, 1));
     }
-    polar.arrow_drawn = show_it;
-    if (show_it) {
-        polar.arrow[0] = x;
-        polar.arrow[1] = y;
-        polar.arrow[2] = to_x;
-        polar.arrow[3] = to_y;
-        paint_arrow(COLOR_CYAN);
-    }
+    polar.guide_drawn = 0;
 }
 
-static void erase_arrow(void)
+int astro_polar_key(unsigned int key)
 {
-    if (polar.arrow_drawn) {
-        BMP_LOCK(paint_arrow(COLOR_EMPTY));
+    if (!polar.session) {
+        return 1;
     }
-    polar.arrow_drawn = 0;
+    if (key == MODULE_KEY_PRESS_SET) {
+        polar.next = 1;
+        return 0;
+    }
+    if (key == MODULE_KEY_Q) {
+        astro_cancel();
+        return 0;
+    }
+    return 1;
 }
 
-/* Live View: call on_frame until Q. Replay: solve the file once and hold the result. */
-static void run(astro_live_frame_fn on_frame, const char *replay_file, const char *name)
+/* SET (or, with interval_ms, the interval) asks for the next frame; Q ends the session. */
+static int wait_for_next(int interval_ms)
+{
+    polar.next = 0;
+    polar.session = 1;
+    for (int waited = 0; !astro_cancel_requested(); waited += 100) {
+        if (polar.next || (interval_ms && waited >= interval_ms)) {
+            polar.session = 0;
+            return 1;
+        }
+        msleep(100);
+    }
+    polar.session = 0;
+    return 0;
+}
+
+/* Photos (or replay frames) one at a time, each shown full screen with the arrow and the
+ * instruction. Live View is too dim for faint polar fields; a 10 s photo is not. */
+static void run_frames(astro_live_frame_fn on_frame, const char *replay_file, const char *name,
+                       int interval_ms)
+{
+    char footer[48];
+    int frames = 0, solved = 0;
+
+    const char *frame = current_source() == SOURCE_REPLAY ? "frame" : "photo";
+    if (interval_ms) {
+        snprintf(footer, sizeof(footer), "Next %s in %d s   %s: stop", frame, interval_ms / 1000,
+                 astro_q_key());
+    } else {
+        snprintf(footer, sizeof(footer), "SET: next %s   %s: stop", frame, astro_q_key());
+    }
+    do {
+        astro_solve_result result;
+        astro_result_hide();
+        if (current_source() == SOURCE_PHOTO) {
+            astro_notify(NOTIFY_MS, "%s: photo %d, hold still", name, frames + 1);
+        }
+        frames++;
+        if (!capture_and_solve(&result, replay_file)) {
+            if (astro_cancel_requested()) {
+                break;
+            }
+            astro_notify(NOTIFY_MS, "%s: %s. SET: try again", name, astro_status());
+            continue;
+        }
+        solved++;
+        polar.guide_drawn = 0;
+        polar.offscreen = 1;
+        on_frame(NULL, ASTRO_SOLVE_OK, &result);
+        polar.offscreen = 0;
+        astro_set_status("%s", polar.text);
+        astro_result_show_polar(&result, polar.text, polar.text_color,
+                                polar.guide_drawn ? &polar.guide : NULL, footer);
+        polar.guide_drawn = 0;
+    } while (wait_for_next(interval_ms));
+    astro_result_hide();
+    gui_open_menu();
+    astro_set_status("%s stopped: %d/%d frames solved", name, solved, frames);
+}
+
+/* Live View: call on_frame until Q. Photo or replay: see run_frames. */
+static void run(astro_live_frame_fn on_frame, const char *replay_file, const char *name,
+                int interval_ms)
 {
     astro_live_stats stats = {0, 0};
 
-    polar.arrow_drawn = 0;
+    polar.guide_drawn = 0;
     polar.text[0] = 0;
-    if (astro_polar_replay) {
-        astro_solve_result result;
-        if (!capture_and_solve(&result, replay_file)) {
-            NotifyBox(NOTIFY_MS, "Polar: %s", astro_status());
-            return;
-        }
-        on_frame(NULL, ASTRO_SOLVE_OK, &result);
-        astro_set_status("%s", polar.text);
-        NotifyBox(NOTIFY_MS, "%s", polar.text);
-        msleep(NOTIFY_MS);
-        erase_arrow();
+    if (current_source() != SOURCE_LIVEVIEW) {
+        run_frames(on_frame, replay_file, name, interval_ms);
         return;
     }
     if (!astro_liveview_ready()) {
         astro_set_status("Use 1x photo Live View");
-        NotifyBox(NOTIFY_MS, "Polar: %s", astro_status());
+        astro_notify(NOTIFY_MS, "Polar: %s", astro_status());
         return;
     }
     astro_live_loop(on_frame, NULL, &stats);
-    erase_arrow();
+    erase_guide();
     astro_set_status("%s stopped: %d/%d frames solved", name, stats.solved, stats.frames);
 }
 
@@ -271,22 +438,45 @@ static void adjust_frame(void *unused, astro_solve_status status, const astro_so
     astro_site site;
 
     if (status != ASTRO_SOLVE_OK) {
-        snprintf(polar.text, sizeof(polar.text), "%s   %s: stop", astro_solve_status_text(status),
-                 astro_q_key());
+        snprintf(polar.text, sizeof(polar.text), "%s%s", astro_solve_status_text(status),
+                 stop_hint());
         show(COLOR_WHITE);
+        return;
+    }
+    log_frame("ADJ", result);
+    if (!same_scale_as_a(result)) {
+        BMP_LOCK(replace_guide(NULL));
+        snprintf(polar.text, sizeof(polar.text), "%s%s", astro_status(), stop_hint());
+        show(COLOR_RED);
         return;
     }
     int have_site = site_or_hemisphere(&site);
     if (astro_polar_measure(&result->sky.wcs, polar.axis.axis_x_q4, polar.axis.axis_y_q4, &site,
                             astro_now_utc(), &error) != ASTRO_POLAR_OK) {
-        snprintf(polar.text, sizeof(polar.text), "Axis outside the solved field   %s: stop",
-                 astro_q_key());
+        snprintf(polar.text, sizeof(polar.text), "Axis outside the solved field%s", stop_hint());
         show(COLOR_WHITE);
         return;
     }
-    BMP_LOCK(replace_arrow(error.pole_projectable, polar.axis.axis_x_q4, polar.axis.axis_y_q4,
-                           error.pole_x_q4, error.pole_y_q4));
-    correction_text(&error, have_site, polar.text, sizeof(polar.text));
+    astro_polar_moves moves = {0};
+    astro_polar_guide guide = {
+        polar.axis.axis_x_q4, polar.axis.axis_y_q4, error.pole_x_q4, error.pole_y_q4, 0, 0, 0};
+    /* Without a location there is no zenith: one straight arrow and no knob directions. */
+    if (have_site &&
+        astro_polar_plan_moves(&result->sky.wcs, polar.axis.axis_x_q4, polar.axis.axis_y_q4, &site,
+                               astro_now_utc(), &error, &moves) == ASTRO_POLAR_OK) {
+        guide.has_elbow = moves.has_elbow;
+        guide.elbow_x = moves.elbow_x_q4;
+        guide.elbow_y = moves.elbow_y_q4;
+    }
+    astro_card_append_line(POLAR_LOG,
+                           "ERR sep=%d alt=%d az=%d pole=%d,%d,%d elbow=%d,%d,%d up=%d left=%d "
+                           "east=%d",
+                           (int)error.separation, (int)error.altitude_error,
+                           (int)error.azimuth_error, error.pole_projectable, (int)error.pole_x_q4,
+                           (int)error.pole_y_q4, moves.has_elbow, (int)moves.elbow_x_q4,
+                           (int)moves.elbow_y_q4, moves.raise, moves.turn_left, moves.toward_east);
+    BMP_LOCK(replace_guide(error.pole_projectable ? &guide : NULL));
+    correction_text(&error, &moves, have_site, polar.text, sizeof(polar.text));
     show(error.separation < GOOD_ENOUGH ? COLOR_GREEN1 : COLOR_YELLOW);
 }
 
@@ -296,7 +486,10 @@ void astro_polar_adjust(void)
         astro_set_status("Capture A and B first");
         return;
     }
-    run(adjust_frame, REPLAY_B, "Adjust");
+    if (!same_source_as_a()) {
+        return;
+    }
+    run(adjust_frame, REPLAY_B, "Adjust", 0);
 }
 
 /* "  (alt 34 due S)" from the location: the pole's altitude is the latitude. */
@@ -317,8 +510,8 @@ static void find_frame(void *unused, astro_solve_status status, const astro_solv
     astro_pole_pointer pointer;
 
     if (status != ASTRO_SOLVE_OK) {
-        snprintf(polar.text, sizeof(polar.text), "%s: aim at the pole region   %s: stop",
-                 astro_solve_status_text(status), astro_q_key());
+        snprintf(polar.text, sizeof(polar.text), "%s: aim at the pole region%s",
+                 astro_solve_status_text(status), stop_hint());
         show(COLOR_WHITE);
         return;
     }
@@ -326,18 +519,19 @@ static void find_frame(void *unused, astro_solve_status status, const astro_solv
     int north = north_hemisphere(result->sky.dec);
     if (astro_polar_point_to_pole(&result->sky.wcs, ASTRO_IMAGE_WIDTH, ASTRO_IMAGE_HEIGHT, north,
                                   astro_now_utc(), &pointer) != ASTRO_POLAR_OK) {
-        snprintf(polar.text, sizeof(polar.text), "Bad solution   %s: stop", astro_q_key());
+        snprintf(polar.text, sizeof(polar.text), "Bad solution%s", stop_hint());
         show(COLOR_WHITE);
         return;
     }
 
     /* From the frame centre (Q4) to the pole, or towards it. */
-    BMP_LOCK(replace_arrow(1, ASTRO_IMAGE_WIDTH * 8, ASTRO_IMAGE_HEIGHT * 8, pointer.tip_x_q4,
-                           pointer.tip_y_q4));
+    astro_polar_guide guide = {
+        ASTRO_IMAGE_WIDTH * 8, ASTRO_IMAGE_HEIGHT * 8, pointer.tip_x_q4, pointer.tip_y_q4, 0, 0, 0};
+    BMP_LOCK(replace_guide(&guide));
     if (pointer.in_frame) {
-        snprintf(polar.text, sizeof(polar.text), "%s in frame (%d.%d deg): Capture A   %s: stop",
+        snprintf(polar.text, sizeof(polar.text), "%s in frame (%d.%d deg): Capture A%s",
                  pole_name(north), (int)(pointer.separation / 10000),
-                 (int)(pointer.separation / 1000 % 10), astro_q_key());
+                 (int)(pointer.separation / 1000 % 10), stop_hint());
     } else {
         snprintf(polar.text, sizeof(polar.text), "%s %d deg away: follow arrow", pole_name(north),
                  (int)((pointer.separation + 5000) / 10000));
@@ -348,7 +542,7 @@ static void find_frame(void *unused, astro_solve_status status, const astro_solv
 
 void astro_polar_find(void)
 {
-    run(find_frame, REPLAY_A, "Find pole");
+    run(find_frame, REPLAY_A, "Find pole", 0);
 }
 
 /* "+3.6" from tenths. */
@@ -366,9 +560,14 @@ static void drift_frame(void *unused, astro_solve_status status, const astro_sol
     int64_t now = astro_now_utc();
 
     if (status != ASTRO_SOLVE_OK) {
-        snprintf(polar.text, sizeof(polar.text), "%s   %s: stop", astro_solve_status_text(status),
-                 astro_q_key());
+        snprintf(polar.text, sizeof(polar.text), "%s%s", astro_solve_status_text(status),
+                 stop_hint());
         show(COLOR_WHITE);
+        return;
+    }
+    if (!same_scale_as_a(result)) {
+        snprintf(polar.text, sizeof(polar.text), "%s%s", astro_status(), stop_hint());
+        show(COLOR_RED);
         return;
     }
     if (!drift.have_reference) {
@@ -378,14 +577,14 @@ static void drift_frame(void *unused, astro_solve_status status, const astro_sol
     }
     int32_t elapsed = (int32_t)(now - drift.reference_time);
     if (elapsed < DRIFT_MIN_S) {
-        snprintf(polar.text, sizeof(polar.text), "Drift: tracking on, measuring %d s...   %s: stop",
-                 (int)elapsed, astro_q_key());
+        snprintf(polar.text, sizeof(polar.text), "Drift: tracking on, measuring %d s...%s",
+                 (int)elapsed, stop_hint());
         show(COLOR_WHITE);
         return;
     }
     if (!astro_drift_measure(&drift.reference, &result->sky.wcs, ASTRO_IMAGE_WIDTH,
                              ASTRO_IMAGE_HEIGHT, elapsed, astro_image_width_px(), &d)) {
-        snprintf(polar.text, sizeof(polar.text), "Bad solution   %s: stop", astro_q_key());
+        snprintf(polar.text, sizeof(polar.text), "Bad solution%s", stop_hint());
         show(COLOR_WHITE);
         return;
     }
@@ -404,12 +603,15 @@ void astro_polar_drift(void)
 {
     if (astro_polar_replay) {
         astro_set_status("Drift check needs Live View (turn off Polar replay)");
-        NotifyBox(NOTIFY_MS, "Polar: %s", astro_status());
+        astro_notify(NOTIFY_MS, "Polar: %s", astro_status());
+        return;
+    }
+    if (polar.step >= 1 && !same_source_as_a()) {
         return;
     }
     drift.have_reference = 0;
     drift.result[0] = 0;
-    run(drift_frame, NULL, "Drift check");
+    run(drift_frame, NULL, "Drift check", DRIFT_PHOTO_MS);
     if (drift.result[0]) {
         astro_set_status("%s", drift.result);
     }

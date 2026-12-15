@@ -13,12 +13,27 @@
 #include "core/exif.h"
 #include "location.h"
 #include "sdcard.h"
+#include "draw.h"
 #include "state.h"
 
 #define PATH_BYTES      64
 #define OFFSET_STEP_MIN 15 /* time zones are whole quarter hours */
 #define MAX_OFFSET_MIN  (14 * 60)
 #define NOTIFY_MS       6000
+
+static char last_result[64];
+
+const char *astro_location_last_result(void)
+{
+    return last_result;
+}
+
+/* Status, menu line and NotifyBox all carry the same outcome. */
+static void report(void)
+{
+    snprintf(last_result, sizeof(last_result), "%s", astro_status());
+    astro_notify(NOTIFY_MS, "Astro: %s", astro_status());
+}
 
 static const char *const prefixes[] = {"IMG_", "_MG_"}; /* sRGB / Adobe RGB file names */
 static const char *const extensions[] = {"CR2", "JPG"};
@@ -145,21 +160,40 @@ static int newest_photo_path(char *path, int size)
     return current_number_path(path, size) || newest_by_timestamp(path, size);
 }
 
-static int read_head(const char *path, uint8_t *buffer, uint32_t *length)
+/* Up to `capacity` bytes of the file from `offset`; *length is how many there were. */
+static int read_at(const char *path, uint32_t offset, uint8_t *buffer, uint32_t capacity,
+                   uint32_t *length)
 {
     uint32_t size = 0;
 
-    if (FIO_GetFileSize(path, &size) != 0 || !size) {
+    if (FIO_GetFileSize(path, &size) != 0 || offset >= size) {
         return 0;
     }
-    *length = size < ASTRO_EXIF_HEAD_BYTES ? size : ASTRO_EXIF_HEAD_BYTES;
+    *length = size - offset < capacity ? size - offset : capacity;
     FILE *f = FIO_OpenFile(path, O_RDONLY | O_SYNC);
     if (!f) {
         return 0;
     }
-    int ok = astro_read_exact(f, buffer, *length);
+    int ok = (!offset || FIO_SeekSkipFile(f, offset, SEEK_SET) == offset) &&
+             astro_read_exact(f, buffer, *length);
     FIO_CloseFile(f);
     return ok;
+}
+
+/* A 6D CR2 keeps its GPS block ~69 KB in, past the head: follow IFD0's pointer to it. */
+static void read_gps_beyond_head(const char *path, const uint8_t *head, uint32_t head_length,
+                                 astro_exif *exif)
+{
+    uint32_t offset, length;
+
+    if (!astro_exif_gps_beyond(head, head_length, &offset)) {
+        return;
+    }
+    uint8_t *window = malloc(ASTRO_EXIF_GPS_WINDOW_BYTES);
+    if (window && read_at(path, offset, window, ASTRO_EXIF_GPS_WINDOW_BYTES, &length)) {
+        astro_exif_parse_gps_window(head, head_length, window, length, offset, exif);
+    }
+    free(window);
 }
 
 /* Camera clock minus UTC, rounded to a quarter hour. Returns 0 if unknown. */
@@ -226,8 +260,8 @@ static void announce(void)
                      (lat < 0 ? -lat : lat) / 100 % 100, lat < 0 ? "S" : "N",
                      (lon < 0 ? -lon : lon) / 10000, (lon < 0 ? -lon : lon) / 100 % 100,
                      lon < 0 ? "W" : "E");
-    NotifyBox(NOTIFY_MS, "Location %s:\n%s\n%s", stale ? "may be OLD" : "set", astro_status(),
-              source);
+    astro_notify(NOTIFY_MS, "Location %s:\n%s\n%s", stale ? "may be OLD" : "set", astro_status(),
+                 source);
 }
 
 void astro_location_read_last_photo(void)
@@ -238,18 +272,32 @@ void astro_location_read_last_photo(void)
 
     if (!newest_photo_path(path, sizeof(path))) {
         astro_set_status("No photo found in %s", get_dcim_dir());
-        NotifyBox(NOTIFY_MS, "Astro: %s", astro_status());
+        report();
         return;
     }
+    const char *problem = NULL;
     uint8_t *head = malloc(ASTRO_EXIF_HEAD_BYTES);
-    int ok = head && read_head(path, head, &length) && astro_exif_parse(head, length, &exif);
+    if (!head) {
+        problem = "out of RAM";
+    } else if (!read_at(path, 0, head, ASTRO_EXIF_HEAD_BYTES, &length)) {
+        problem = "cannot read the file";
+    } else if (!astro_exif_parse(head, length, &exif)) {
+        problem = "unreadable EXIF";
+    } else {
+        if (!exif.has_gps) {
+            read_gps_beyond_head(path, head, length, &exif);
+        }
+        if (!exif.has_gps) {
+            problem = "no GPS in EXIF";
+        }
+    }
     free(head);
-    if (!ok || !exif.has_gps) {
-        astro_set_status("%s: %s", path + strlen(path) - 12,
-                         ok ? "no GPS fix (turn GPS on)" : "unreadable EXIF");
-        NotifyBox(NOTIFY_MS, "Astro: %s", astro_status());
+    if (problem) {
+        astro_set_status("%s: %s", path + strlen(path) - 12, problem);
+        report();
         return;
     }
     store_fix(&exif, path);
     announce();
+    snprintf(last_result, sizeof(last_result), "%s: %s", path + strlen(path) - 12, astro_status());
 }

@@ -2,7 +2,10 @@
 /* Scene drawing: clipped lines, 24-segment ellipses, non-overlapping labels. */
 #include <dryos.h>
 #include <bmp.h>
+#include <notify_box.h>
+#include <stdarg.h>
 #include <string.h>
+#include "core/text_wrap.h"
 #include "draw.h"
 
 #define HUD_Y          446
@@ -18,6 +21,10 @@
 #define RETICLE_GAP    5
 #define RETICLE_ARM    14
 #define ARROW_HEAD     14
+#define LEG_LABEL_GAP  6
+#define NOTIFY_X       50  /* where ML's NotifyBox prints, in FONT_LARGE */
+#define NOTIFY_BYTES   100 /* ML's NotifyBox buffer */
+#define TEXT_MARGIN    10
 
 const astro_map astro_liveview_map = {2, 1, 0, 0, 0, 0, SCREEN_W - 1, HUD_Y - 1};
 
@@ -348,18 +355,57 @@ void astro_draw_matches(const astro_solve_result *r, const astro_map *m)
     }
 }
 
-void astro_draw_arrow(const astro_map *m, int x_q4, int y_q4, int to_x_q4, int to_y_q4, int color)
+static void thick_line(const astro_map *m, int x1, int y1, int x2, int y2, int color)
 {
-    int x1 = to_screen_x(m, x_q4);
-    int y1 = to_screen_y(m, y_q4);
-    int x2 = to_screen_x(m, to_x_q4);
-    int y2 = to_screen_y(m, to_y_q4);
-
     for (int t = -1; t <= 1; t++) {
         clipped_line(m, x1 + t, y1, x2 + t, y2, color);
     }
-    draw_reticle(m, x1, y1, color);
-    draw_circle(x2, y2, 6, color);
+}
+
+/* A leg's name beside its middle, kept inside the map so it can always be erased. */
+static void leg_label(const astro_map *m, int x1, int y1, int x2, int y2, const char *text,
+                      int color, int erase)
+{
+    int x = (x1 + x2) / 2 + LEG_LABEL_GAP;
+    int y = (y1 + y2) / 2 + LEG_LABEL_GAP;
+    int w = astro_label_width(text);
+    int h = char_height();
+
+    if (x + w > m->x1) {
+        x = m->x1 - w;
+    }
+    if (y + h > m->y1) {
+        y = m->y1 - h;
+    }
+    x = x < m->x0 ? m->x0 : x;
+    y = y < m->y0 ? m->y0 : y;
+    if (erase) {
+        bmp_fill(COLOR_EMPTY, x, y, w, h);
+    } else {
+        astro_draw_label(x, y, text, color, COLOR_BLACK);
+    }
+}
+
+void astro_draw_polar_guide(const astro_map *m, const astro_polar_guide *g, int color, int erase)
+{
+    int paint = erase ? COLOR_EMPTY : color;
+    int x1 = to_screen_x(m, g->from_x);
+    int y1 = to_screen_y(m, g->from_y);
+    int x2 = to_screen_x(m, g->to_x);
+    int y2 = to_screen_y(m, g->to_y);
+
+    if (g->has_elbow) {
+        int ex = to_screen_x(m, g->elbow_x);
+        int ey = to_screen_y(m, g->elbow_y);
+        thick_line(m, x2, y2, ex, ey, paint);
+        thick_line(m, ex, ey, x1, y1, paint);
+        leg_label(m, x2, y2, ex, ey, "ALT", color, erase);
+        leg_label(m, ex, ey, x1, y1, "AZ", color, erase);
+    } else {
+        thick_line(m, x1, y1, x2, y2, paint);
+    }
+    draw_reticle(m, x1, y1, paint);
+    draw_circle(x2, y2, 6, paint);
 }
 
 static void paint_hud(const char *text, int color)
@@ -376,4 +422,27 @@ void astro_hud(const char *text, int color)
 void astro_hud_clear(void)
 {
     BMP_LOCK(bmp_fill(COLOR_EMPTY, 0, HUD_Y, SCREEN_W, HUD_HEIGHT));
+}
+
+static int text_width(const char *text, void *fontspec)
+{
+    return bmp_string_width((int)(intptr_t)fontspec, text);
+}
+
+int astro_wrap_for_font(const char *text, int fontspec, int max_width, char *out, int size)
+{
+    return astro_wrap_text(text, max_width, text_width, (void *)(intptr_t)fontspec, out, size);
+}
+
+void astro_notify(int ms, const char *format, ...)
+{
+    char text[NOTIFY_BYTES], wrapped[NOTIFY_BYTES];
+    va_list args;
+
+    va_start(args, format);
+    vsnprintf(text, sizeof(text), format, args);
+    va_end(args);
+    astro_wrap_for_font(text, FONT_LARGE, SCREEN_W - NOTIFY_X - TEXT_MARGIN, wrapped,
+                        sizeof(wrapped));
+    NotifyBox(ms, "%s", wrapped);
 }

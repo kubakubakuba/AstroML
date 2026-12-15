@@ -35,6 +35,16 @@ static MENU_SELECT_FUNC(start_solve_liveview)
     start(ASTRO_ACTION_SOLVE_LIVEVIEW, 0);
 }
 
+static MENU_SELECT_FUNC(start_solve_last_photo)
+{
+    start(ASTRO_ACTION_SOLVE_LAST_PHOTO, 1);
+}
+
+static MENU_SELECT_FUNC(start_solve_new_photo)
+{
+    start(ASTRO_ACTION_SOLVE_NEW_PHOTO, 1);
+}
+
 static MENU_SELECT_FUNC(start_solve_file)
 {
     start(ASTRO_ACTION_SOLVE_FILE, 0);
@@ -85,6 +95,15 @@ static MENU_SELECT_FUNC(start_read_location)
     start(ASTRO_ACTION_READ_LOCATION, 0);
 }
 
+static MENU_UPDATE_FUNC(read_location_update)
+{
+    if (astro_running_action() == ASTRO_ACTION_READ_LOCATION) {
+        MENU_SET_VALUE("reading...");
+    } else if (astro_location_last_result()[0]) {
+        MENU_SET_VALUE("%s", astro_location_last_result());
+    }
+}
+
 static MENU_SELECT_FUNC(start_frame_match)
 {
     start(ASTRO_ACTION_FRAME_MATCH, 1);
@@ -123,7 +142,7 @@ static MENU_UPDATE_FUNC(guide_update)
     }
 }
 
-#define STATUS_MENU_BYTES 25 /* fits beside "Solve Live View (3s)" */
+#define STATUS_MENU_BYTES 25 /* fits beside "Live View (3s)" */
 
 /* Long values cover the row name, so the menu shows a short, fresh status only. The solve log
  * window has the full story. */
@@ -297,11 +316,31 @@ static MENU_UPDATE_FUNC(shortcut_update)
 
 static struct menu_entry astro_menu[] = {
     {
-        .name = "Solve Live View (3s)",
-        .select = start_solve_liveview,
+        .name = "Solve",
+        .select = menu_open_submenu,
         .update = status_update,
-        .icon_type = IT_ACTION,
-        .help = "Waits 3 s, solves the 1x photo Live View without hints, shows the result.",
+        .help = "Plate solve a photo or Live View, shown annotated. Q closes it.",
+        .help2 = "Also in playback: Q on a photo, then SET.",
+        .children =
+            (struct menu_entry[]){
+                {.name = "Last photo",
+                 .select = start_solve_last_photo,
+                 .update = status_update,
+                 .icon_type = IT_ACTION,
+                 .help = "Solves the newest photo on the card."},
+                {.name = "Take photo",
+                 .select = start_solve_new_photo,
+                 .update = status_update,
+                 .icon_type = IT_ACTION,
+                 .help = "Shoots one photo with your M/ISO settings (e.g. 10 s), then solves it.",
+                 .help2 = "For skies too faint for Live View."},
+                {.name = "Live View (3s)",
+                 .select = start_solve_liveview,
+                 .update = status_update,
+                 .icon_type = IT_ACTION,
+                 .help = "Waits 3 s, solves the 1x photo Live View, for bright fields."},
+                MENU_EOL,
+            },
     },
     {
         .name = "Target",
@@ -442,6 +481,7 @@ static struct menu_entry astro_menu[] = {
             (struct menu_entry[]){
                 {.name = "Read newest photo",
                  .select = start_read_location,
+                 .update = read_location_update,
                  .icon_type = IT_ACTION,
                  .help = "Take any photo with GPS on first. Shows which photo and how old."},
                 {.name = "Source", .update = location_source_update, .icon_type = IT_ACTION},
@@ -502,15 +542,21 @@ static struct menu_entry astro_menu[] = {
         .help2 = "North or south pole: from the location, else from where the camera points.",
         .children =
             (struct menu_entry[]){
+                {.name = "Source",
+                 .priv = &astro_cfg_polar_source,
+                 .max = 1,
+                 .choices = CHOICES("Live View", "Photo"),
+                 .help = "Photo: each step shoots with your M/ISO settings (e.g. 10 s ISO 6400).",
+                 .help2 = "Set Auto rotate Off and Long exp. NR off. SET: next photo, Q: stop."},
                 {.name = "0. Find the pole",
                  .select = start_polar_find,
                  .icon_type = IT_ACTION,
-                 .help = "Live arrow from the frame centre to the pole. For the faint south pole.",
+                 .help = "Arrow from the frame centre to the pole. For the faint south pole.",
                  .help2 = "Aim at altitude = your latitude, due N or S. Q stops."},
                 {.name = "1. Capture A",
                  .select = start_polar_first,
                  .icon_type = IT_ACTION,
-                 .help = "Point near the pole, tracking on. Solves the Live View frame."},
+                 .help = "Point near the pole, tracking on. Solves one frame or photo."},
                 {.name = "2. Rotate RA, capture B",
                  .select = start_polar_second,
                  .icon_type = IT_ACTION,
@@ -518,8 +564,8 @@ static struct menu_entry astro_menu[] = {
                 {.name = "3. Adjust",
                  .select = start_polar_adjust,
                  .icon_type = IT_ACTION,
-                 .help = "Turn the alt/az knobs until the reticle sits in the circle. Q stops.",
-                 .help2 = "Read the location first. To check: repeat 1 and 2, B shows the error."},
+                 .help = "Move the circle onto the cross: ALT leg with alt knob, AZ leg with az.",
+                 .help2 = "UP/DOWN, LEFT/RIGHT: behind the mount facing the pole. Needs Location."},
                 {.name = "4. Drift check",
                  .select = start_polar_drift,
                  .icon_type = IT_ACTION,
@@ -547,7 +593,7 @@ static struct menu_entry astro_menu[] = {
                 {.name = "Polar replay",
                  .priv = &astro_polar_replay,
                  .max = 1,
-                 .help = "Polar steps read POLARA/POLARB.PGM instead of Live View, once each.",
+                 .help = "Polar steps read POLARA/POLARB.PGM instead of Live View or photos.",
                  .help2 = "For QEMU: astroml fixtures polar. Off after a restart."},
                 MENU_EOL,
             },

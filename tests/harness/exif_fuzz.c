@@ -58,6 +58,15 @@ int main(int argc, char **argv)
             mutate(copy, length);
             astro_exif out;
             parsed += astro_exif_parse(copy, length, &out);
+
+            /* The GPS window path: the tail of the copy as a window at its own file offset. */
+            uint32_t gps_offset;
+            astro_exif_gps_beyond(copy, length, &gps_offset);
+            uint32_t from = next_random() % length;
+            uint8_t *window = malloc(length - from);
+            memcpy(window, copy + from, length - from);
+            astro_exif_parse_gps_window(copy, length, window, length - from, from, &out);
+            free(window);
             free(copy);
         }
     }

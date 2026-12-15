@@ -2,6 +2,7 @@
 /* Bounded, exact reads from the card. */
 #include <dryos.h>
 #include <fio-ml.h>
+#include <stdarg.h>
 #include <string.h>
 #include "core/reader.h"
 #include "sdcard.h"
@@ -9,6 +10,7 @@
 
 #define READ_CHUNK 4096
 #define PATH_BYTES 48
+#define LINE_BYTES 320
 
 int astro_read_exact(void *file, void *dest, uint32_t bytes)
 {
@@ -34,6 +36,30 @@ int astro_card_open(astro_card_file *f, const char *name)
     f->file = FIO_OpenFile(path, O_RDONLY | O_SYNC);
     f->position = 0;
     return f->file != NULL;
+}
+
+void astro_card_append_line(const char *name, const char *format, ...)
+{
+    char path[PATH_BYTES];
+    char line[LINE_BYTES];
+    va_list args;
+
+    va_start(args, format);
+    int length = vsnprintf(line, sizeof(line) - 1, format, args);
+    va_end(args);
+    if (length < 0) {
+        return;
+    }
+    if (length > (int)sizeof(line) - 2) {
+        length = (int)sizeof(line) - 2;
+    }
+    line[length++] = '\n';
+    snprintf(path, sizeof(path), ASTRO_DATA_DIR "%s", name);
+    FILE *f = FIO_CreateFileOrAppend(path);
+    if (f) {
+        FIO_WriteFile(f, line, (size_t)length);
+        FIO_CloseFile(f);
+    }
 }
 
 void astro_card_close(astro_card_file *f)

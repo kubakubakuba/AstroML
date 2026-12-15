@@ -20,6 +20,10 @@ enum {
     ASTRO_SHORTCUT_BUTTON /* the camera's spare button from cameras.toml */
 };
 
+/* Polar alignment frames: Live View, or photos with the camera's exposure settings for
+ * skies too faint for Live View. */
+enum { ASTRO_POLAR_LIVEVIEW = 0, ASTRO_POLAR_PHOTO };
+
 /* Saved in ML/SETTINGS/ASTRO.CFG (see state.c for names and defaults). */
 extern int astro_cfg_focal_source;
 extern int astro_cfg_focal_mm;
@@ -35,6 +39,7 @@ extern int astro_cfg_focus_radius;
 extern int astro_cfg_focus_shortcut;
 extern int astro_cfg_focus_readout;
 extern int astro_cfg_test_image;
+extern int astro_cfg_polar_source; /* ASTRO_POLAR_LIVEVIEW or ASTRO_POLAR_PHOTO */
 extern int astro_cfg_location_valid;
 extern int astro_cfg_latitude;        /* 1e-4 degree */
 extern int astro_cfg_longitude;       /* 1e-4 degree */

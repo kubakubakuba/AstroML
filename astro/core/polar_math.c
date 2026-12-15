@@ -168,6 +168,77 @@ astro_polar_status astro_polar_measure(const astro_wcs *current, int32_t axis_x_
     return ASTRO_POLAR_OK;
 }
 
+/* Image displacement (Q4) of a 1 degree step from p towards t (any length, not along p). */
+static int step_q4(const astro_wcs *wcs, astro_vec3 p, astro_vec3 t, int32_t p_x, int32_t p_y,
+                   int64_t step[2])
+{
+    int32_t s, c, x, y;
+    uint32_t ra;
+    int32_t dec;
+    int64_t along = astro_vec_dot(t, p);
+    astro_vec3 tangent = {t.x - ((along * p.x) >> 30), t.y - ((along * p.y) >> 30),
+                          t.z - ((along * p.z) >> 30)};
+
+    if (astro_vec_length(tangent) == 0) {
+        return 0;
+    }
+    tangent = normalized(tangent);
+    astro_sincos(10000, &s, &c);
+    astro_vec3 q = {((p.x * c) >> 30) + ((tangent.x * s) >> 30),
+                    ((p.y * c) >> 30) + ((tangent.y * s) >> 30),
+                    ((p.z * c) >> 30) + ((tangent.z * s) >> 30)};
+    if (!astro_vec_to_radec(q, &ra, &dec) || !astro_wcs_project(wcs, ra, dec, &x, &y)) {
+        return 0;
+    }
+    step[0] = (int64_t)x - p_x;
+    step[1] = (int64_t)y - p_y;
+    return 1;
+}
+
+astro_polar_status astro_polar_plan_moves(const astro_wcs *current, int32_t axis_x_q4,
+                                          int32_t axis_y_q4, const astro_site *site,
+                                          int64_t seconds, const astro_polar_error *error,
+                                          astro_polar_moves *out)
+{
+    int north = site->latitude >= 0;
+    uint32_t pole_ra, zenith_ra;
+    int32_t pole_dec, zenith_dec;
+    int64_t up[2], right[2];
+
+    out->raise = error->altitude_error < 0;
+    out->turn_left = error->azimuth_error > 0; /* the axis sits right of the pole */
+    out->toward_east = north ? !out->turn_left : out->turn_left;
+    out->has_elbow = 0;
+    if (!error->pole_projectable) {
+        return ASTRO_POLAR_OK;
+    }
+
+    astro_pole_of_date(seconds, north, &pole_ra, &pole_dec);
+    astro_precess_to_j2000(seconds, astro_local_sidereal_time(site, seconds), site->latitude,
+                           &zenith_ra, &zenith_dec);
+    astro_vec3 pole = astro_vec_from_radec(pole_ra, pole_dec);
+    astro_vec3 zenith = astro_vec_from_radec(zenith_ra, zenith_dec);
+    /* pole x zenith points along the horizon towards growing azimuth: to the right. */
+    astro_vec3 rightward = astro_vec_cross(pole, zenith);
+    if (!step_q4(current, pole, zenith, error->pole_x_q4, error->pole_y_q4, up) ||
+        !step_q4(current, pole, rightward, error->pole_x_q4, error->pole_y_q4, right)) {
+        return ASTRO_POLAR_OK;
+    }
+
+    /* pole - axis = a * up + b * right; the altitude move removes a * up. */
+    int64_t det = up[0] * right[1] - up[1] * right[0];
+    if (det == 0) {
+        return ASTRO_POLAR_OK;
+    }
+    int64_t dx = (int64_t)error->pole_x_q4 - axis_x_q4;
+    int64_t dy = (int64_t)error->pole_y_q4 - axis_y_q4;
+    int64_t a_det = dx * right[1] - dy * right[0];
+    out->elbow_x_q4 = error->pole_x_q4 - (int32_t)(up[0] * a_det / det);
+    out->elbow_y_q4 = error->pole_y_q4 - (int32_t)(up[1] * a_det / det);
+    out->has_elbow = 1;
+    return ASTRO_POLAR_OK;
+}
+
 static int ratio_not_greater(int64_t a_num, int64_t a_den, int64_t b_num, int64_t b_den)
 {
     /* a_num / a_den <= b_num / b_den, all positive. */

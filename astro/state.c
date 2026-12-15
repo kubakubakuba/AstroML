@@ -25,6 +25,7 @@ CONFIG_INT("astro.af_radius", astro_cfg_focus_radius, 3);
 CONFIG_INT("astro.af_key", astro_cfg_focus_shortcut, ASTRO_SHORTCUT_BUTTON);
 CONFIG_INT("astro.af_readout", astro_cfg_focus_readout, 0);
 CONFIG_INT("astro.test_img", astro_cfg_test_image, 0);
+CONFIG_INT("astro.pol_src", astro_cfg_polar_source, ASTRO_POLAR_LIVEVIEW);
 CONFIG_INT("astro.loc_valid", astro_cfg_location_valid, 0);
 CONFIG_INT("astro.loc_lat", astro_cfg_latitude, 0);
 CONFIG_INT("astro.loc_lon", astro_cfg_longitude, 0);
@@ -60,6 +61,7 @@ MODULE_CONFIG(astro_cfg_focus_radius)
 MODULE_CONFIG(astro_cfg_focus_shortcut)
 MODULE_CONFIG(astro_cfg_focus_readout)
 MODULE_CONFIG(astro_cfg_test_image)
+MODULE_CONFIG(astro_cfg_polar_source)
 MODULE_CONFIG(astro_cfg_location_valid)
 MODULE_CONFIG(astro_cfg_latitude)
 MODULE_CONFIG(astro_cfg_longitude)

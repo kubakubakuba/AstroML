@@ -10,6 +10,7 @@
 #include "camera.h"
 #include "menu.h"
 #include "playback.h"
+#include "polar.h"
 #include "result_view.h"
 #include "star_focus.h"
 #include "state.h"
@@ -47,6 +48,9 @@ static unsigned int astro_deinit(void)
 /* Translated keys. Return 1 to let Canon handle the key, 0 to consume it. */
 static unsigned int astro_keypress(unsigned int key)
 {
+    if (!astro_polar_key(key)) {
+        return 0;
+    }
     if (astro_result_visible()) {
         if (key == MODULE_KEY_Q || key == MODULE_KEY_PRESS_SET) {
             astro_result_hide();

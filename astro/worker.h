@@ -22,6 +22,8 @@ typedef enum {
     ASTRO_ACTION_EXPOSE,
     ASTRO_ACTION_POLAR_FIND, /* appended: earlier values, sent over USB, stay put */
     ASTRO_ACTION_POLAR_DRIFT,
+    ASTRO_ACTION_SOLVE_LAST_PHOTO,
+    ASTRO_ACTION_SOLVE_NEW_PHOTO,
     /* Background: dropped silently when the worker has anything else to do. */
     ASTRO_ACTION_FOCUS_SCORE,
     ASTRO_ACTION_LOOKUP_TARGET,

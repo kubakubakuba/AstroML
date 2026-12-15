@@ -15,6 +15,11 @@ typedef struct {
 int astro_card_open(astro_card_file *f, const char *name);
 void astro_card_close(astro_card_file *f);
 
+/* Appends one formatted line to ML/ASTRO/<name>, creating it. Diagnostics: failures are
+ * ignored. */
+void astro_card_append_line(const char *name, const char *format, ...)
+    __attribute__((format(printf, 2, 3)));
+
 /* astro_read_fn for astro_card_file contexts. */
 int astro_card_read(void *context, uint32_t offset, void *dest, uint32_t bytes);
 

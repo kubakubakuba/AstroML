@@ -107,7 +107,7 @@ void astro_playback_run_solve(void)
         draw_results();
         return;
     }
-    NotifyBox(NOTIFY_MS, "Astro: %s", astro_status());
+    astro_notify(NOTIFY_MS, "Astro: %s", astro_status());
 }
 
 static void close_view(void)
@@ -123,6 +123,11 @@ unsigned int astro_playback_key(unsigned int key)
             pb.state = VIEW_IDLE;
         }
         return 1;
+    }
+    /* Our SET press was consumed, so its release must be too: Canon acting on a release it
+     * never saw pressed is what leaked through to its playback screens. */
+    if (pb.state != VIEW_IDLE && key == MODULE_KEY_UNPRESS_SET) {
+        return 0;
     }
     switch (pb.state) {
         case VIEW_PROMPT:
@@ -140,7 +145,7 @@ unsigned int astro_playback_key(unsigned int key)
             }
             if (key == MODULE_KEY_PRESS_SET) {
                 astro_frame_set_reference(&pb.result, ASTRO_REFERENCE_GALLERY);
-                NotifyBox(NOTIFY_MS, "Frame match: this photo is the reference");
+                astro_notify(NOTIFY_MS, "Frame match: this photo is the reference");
                 return 0;
             }
             close_view();

@@ -100,12 +100,36 @@ Menu flow (`Astro -> Polar alignment`):
 1. **Capture A**, tracking on, pointing near the pole.
 2. **Rotate RA** 30-90 degrees, **capture B**. The axis is found and the remaining error shown
    ("Axis 0.52 deg off"): repeating 1 and 2 after adjusting is the verification.
-3. **Adjust**: turn the alt/az knobs until the reticle meets the pole circle. Read the location
-   first (`Location`, from a GPS-tagged photo) to get "raise/lower" and "east/west" directions.
+3. **Adjust**: turn the alt/az knobs until the pole circle meets the reticle. With a location
+   (`Location`, from a GPS-tagged photo) the path is drawn as an L, circle -> elbow ("ALT") ->
+   reticle ("AZ"), and the text reads "Alt UP 0.25  Az LEFT 0.10 (east)"
+   (`astro_polar_plan_moves`). Left/right are as seen behind the mount facing the pole: azimuth
+   grows to the right at either pole, so that rule never flips, while the compass word does
+   (left is west in the north, east in the south).
 4. **Drift check**: with tracking on, re-solves for a few minutes and reports drift in
    arcsec/min, split into RA (tracker speed or balance) and Dec (polar error), plus the longest
    exposure that keeps drift under one full-size photo pixel (`core/drift.c`, `image_width_px`
    from `cameras.toml`).
+
+**Photo source.** Live View cannot show the faint southern polar field, so `Polar alignment ->
+Source` can be `Photo`: every step then takes a picture with the camera's own exposure settings
+(`take_a_pic`), waits for the file counter to move, reads the review image from playback
+(`astro_capture_photo` in `capture.c`, same buffer as the gallery solve) and shows it full screen
+(`astro_result_show_polar`). Find and Adjust wait for SET before each next photo (`run_frames`
+in `polar.c`), Drift repeats on its own; Q stops. A, B, Adjust and Drift must use one source, since
+the axis is a pixel and the Live View and playback buffers need not crop the sensor alike
+(`same_source_as_a`). For the same reason every frame must keep A's image scale
+(`same_scale_as_a`): with Canon's Auto rotate on, a photo the RA turn rolled past ~45 degrees is
+tagged portrait and shown rotated and shrunk in playback, which silently corrupts the axis.
+Polar replay goes through the same loop, so QEMU exercises it.
+
+**Full-screen view.** Results (one-shot solves, polar photo/replay frames) are drawn by
+`result_view.c` over Canon's *playback* screen with Canon's front buffer held
+(`canon_gui_disable_front_buffer`): the shooting screen keeps repainting its clock, battery and
+GPS icon over anything drawn on it. Closing only requests the mode switch back
+(`SetGUIRequestMode(0)`), because it runs in the key handler. QEMU cannot show photos in playback
+(they decode black), so "Solve -> Last photo" can only be checked end to end on the camera;
+`Developer -> Solve image file` exercises the same view.
 
 The hemisphere comes from the location's latitude, or without one from the sign of the
 declination the camera (step 0) or the found axis (steps 2-3) points at. Core functions take

@@ -93,8 +93,16 @@ static void run(astro_action action)
 {
     switch (action) {
         case ASTRO_ACTION_SOLVE_LIVEVIEW:
+            astro_run_solve(ASTRO_SOLVE_FROM_LIVEVIEW);
+            break;
         case ASTRO_ACTION_SOLVE_FILE:
-            astro_run_solve(action == ASTRO_ACTION_SOLVE_FILE);
+            astro_run_solve(ASTRO_SOLVE_FROM_FILE);
+            break;
+        case ASTRO_ACTION_SOLVE_LAST_PHOTO:
+            astro_run_solve(ASTRO_SOLVE_FROM_LAST_PHOTO);
+            break;
+        case ASTRO_ACTION_SOLVE_NEW_PHOTO:
+            astro_run_solve(ASTRO_SOLVE_FROM_NEW_PHOTO);
             break;
         case ASTRO_ACTION_SOLVE_PLAYBACK:
             astro_playback_run_solve();

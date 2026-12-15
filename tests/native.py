@@ -244,6 +244,11 @@ class PolarError(C.Structure):
                 ("pole_y_q4", C.c_int32), ("pole_projectable", C.c_int)]
 
 
+class PolarMoves(C.Structure):
+    _fields_ = [("raise_", C.c_int), ("turn_left", C.c_int), ("toward_east", C.c_int),
+                ("has_elbow", C.c_int), ("elbow_x_q4", C.c_int32), ("elbow_y_q4", C.c_int32)]
+
+
 class Drift(C.Structure):
     _fields_ = [("moved", C.c_uint32), ("ra_rate_x10", C.c_int32), ("dec_rate_x10", C.c_int32),
                 ("rate_x10", C.c_int32), ("scale_x100", C.c_int32),
@@ -273,9 +278,14 @@ def sky_math() -> C.CDLL:
     lib.astro_pole_of_date.argtypes = [C.c_int64, C.c_int, P(C.c_uint32), P(C.c_int32)]
     lib.astro_altaz.argtypes = [P(Site), C.c_int64, C.c_uint32, C.c_int32, P(Horizontal)]
     lib.astro_exif_parse.argtypes = [C.c_char_p, C.c_uint32, P(Exif)]
+    lib.astro_exif_gps_beyond.argtypes = [C.c_char_p, C.c_uint32, P(C.c_uint32)]
+    lib.astro_exif_parse_gps_window.argtypes = [C.c_char_p, C.c_uint32, C.c_char_p, C.c_uint32,
+                                                C.c_uint32, P(Exif)]
     lib.astro_polar_find_axis.argtypes = [P(Wcs), P(Wcs), C.c_int, C.c_int, P(PolarAxis)]
     lib.astro_polar_measure.argtypes = [P(Wcs), C.c_int32, C.c_int32, P(Site), C.c_int64,
                                         P(PolarError)]
+    lib.astro_polar_plan_moves.argtypes = [P(Wcs), C.c_int32, C.c_int32, P(Site), C.c_int64,
+                                           P(PolarError), P(PolarMoves)]
     lib.astro_drift_measure.argtypes = [P(Wcs), P(Wcs), C.c_int, C.c_int, C.c_int32, C.c_int,
                                         P(Drift)]
     lib.astro_polar_point_to_pole.argtypes = [P(Wcs), C.c_int, C.c_int, C.c_int, C.c_int64,

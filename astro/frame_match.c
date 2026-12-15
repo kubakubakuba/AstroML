@@ -269,12 +269,12 @@ void astro_frame_match_run(void)
 
     if (!astro_cfg_ref_valid) {
         astro_set_status("Set a reference first");
-        NotifyBox(NOTIFY_MS, "Frame match: %s", astro_status());
+        astro_notify(NOTIFY_MS, "Frame match: %s", astro_status());
         return;
     }
     if (!astro_liveview_ready()) {
         astro_set_status("Open 1x photo Live View first");
-        NotifyBox(NOTIFY_MS, "Frame match: %s", astro_status());
+        astro_notify(NOTIFY_MS, "Frame match: %s", astro_status());
         return;
     }
     view.drawn = 0;

@@ -59,7 +59,7 @@ class TiffBuilder:
         body += struct.pack(e + "I", 0)
         return bytes(body + data)
 
-    def build(self, capture: dt.datetime | None, gps: dict | None) -> bytes:
+    def build(self, capture: dt.datetime | None, gps: dict | None, gps_at: int = 0) -> bytes:
         ifd0_start = 8
         exif_entries = []
         if capture:
@@ -91,15 +91,19 @@ class TiffBuilder:
 
         exif_start = ifd0_start + len(self._ifd(ifd0_start, ifd0_entries(0, 0)))
         exif = self._ifd(exif_start, exif_entries)
-        gps_start = exif_start + len(exif)
+        gps_start = max(exif_start + len(exif), gps_at)
+        gps_start += gps_start % 2  # TIFF offsets are word aligned
+        padding = bytes(gps_start - exif_start - len(exif))  # stands in for maker notes
         ifd0 = self._ifd(ifd0_start, ifd0_entries(exif_start, gps_start))
         gps_block = self._ifd(gps_start, gps_entries) if gps else b""
         header = self.magic + struct.pack(self.e + "I", ifd0_start)
-        return header + ifd0 + exif + gps_block
+        return header + ifd0 + exif + padding + gps_block
 
 
-def exif_tiff(capture=None, gps=None, big_endian=False) -> bytes:
-    return TiffBuilder(big_endian).build(capture, gps)
+def exif_tiff(capture=None, gps=None, big_endian=False, gps_at=0) -> bytes:
+    """gps_at: put the GPS IFD at this file offset at the earliest, as a 6D CR2 does
+    (~69 KB in, behind the maker notes, past the first 64 KB the camera reads)."""
+    return TiffBuilder(big_endian).build(capture, gps, gps_at)
 
 
 def exif_jpeg(capture=None, gps=None, big_endian=False, size=(64, 48)) -> bytes:

@@ -15,6 +15,14 @@ int astro_capture_display(uint8_t *image);
 int astro_capture_test_file(uint8_t *image, int index);
 /* Any ML/ASTRO/<name> with the same strict header (polar replay frames). */
 int astro_capture_pgm(uint8_t *image, const char *name);
+
+/* Worker: takes a photo with the camera's current exposure settings, then reads it back from
+ * playback as the 360x240 analysis image. Blocks for the exposure; Q ends the wait for the
+ * file. Returns 0 with a status on failure. */
+int astro_capture_photo(uint8_t *image);
+
+/* Worker: the newest photo on the card, read back from playback (which then closes). */
+int astro_capture_last_photo(uint8_t *image);
 const char *astro_test_file_name(int index);
 
 /* Cheap hash of the displayed playback photo, to notice when the user changes photos. */

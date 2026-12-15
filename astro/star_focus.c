@@ -17,6 +17,7 @@
 #include "capture.h"
 #include "camera.h"
 #include "star_focus.h"
+#include "draw.h"
 #include "state.h"
 #include "worker.h"
 
@@ -93,7 +94,7 @@ void astro_focus_run_autofocus(void)
     } else {
         astro_set_status("%s", astro_focus_status_text(status));
     }
-    NotifyBox(NOTIFY_MS, "Astro: %s", astro_status());
+    astro_notify(NOTIFY_MS, "Astro: %s", astro_status());
 }
 
 void astro_focus_measure(void)
@@ -114,7 +115,7 @@ void astro_focus_measure(void)
             astro_set_status("Star at (%d,%d): size %s", x, y, metric);
         }
     }
-    NotifyBox(NOTIFY_MS, "Astro: %s", astro_status());
+    astro_notify(NOTIFY_MS, "Astro: %s", astro_status());
 }
 
 /* Keeps scoring the same star between frames; re-acquires after a few misses. */
@@ -167,7 +168,7 @@ static void toggle_readout(void)
     astro_cfg_focus_readout = !astro_cfg_focus_readout;
     readout.score = -1;
     readout.lost = 0;
-    NotifyBox(2000, "Star size readout %s", astro_cfg_focus_readout ? "ON" : "OFF");
+    astro_notify(2000, "Star size readout %s", astro_cfg_focus_readout ? "ON" : "OFF");
 }
 
 /* Portable keys: double half-press or INFO, depending on the shortcut setting. */

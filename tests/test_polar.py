@@ -9,7 +9,8 @@ import random
 import numpy as np
 import pytest
 
-from native import H, W, PolarAxis, PolarError, PolePointer, Site, Wcs, separation, sky_math
+from native import (H, W, PolarAxis, PolarError, PolarMoves, PolePointer, Site, Wcs, separation,
+                    sky_math)
 from test_time_altaz import J2000, altaz_reference, precess_reference
 
 SITE = (50.08, 14.42)  # Prague
@@ -316,3 +317,78 @@ def test_aligned_axis_points_at_the_refracted_pole(lat, lon, north):
     err = measured(unit(pole_ra, pole_dec))
     assert abs(err.altitude_error / 1e4 + r) < 0.002
     assert abs(err.azimuth_error / 1e4) < 0.002
+
+
+# ---- which knob, which way: the adjust screen's L-shaped guide ----
+
+def mount_frames(site, d_alt, d_az, seed):
+    """A mount axis d_alt above and d_az (on sky) right of the pole when facing it, a camera
+    on it, frames A and B 60 degrees apart, and the found axis measured on frame B."""
+    lib = sky_math()
+    lat, lon = site
+    north = lat >= 0
+    pole_ra, pole_dec = precess_reference(SECONDS, 0, 90 if north else -90, inverse=True)
+    pole_alt, pole_az = altaz_reference(lat, lon, SECONDS, pole_ra, pole_dec)
+    axis = horizontal_to_j2000(lat, lon, SECONDS, pole_alt + d_alt,
+                               pole_az + d_az / math.cos(math.radians(pole_alt)))
+    rng = random.Random(seed)
+    ra_a, _ = radec(axis)
+    forward = rotation(np.cross(axis, unit(ra_a + 90, 0)), 1.5) @ axis
+    cam = camera(forward, rng.uniform(-180, 180))
+    turn = rotation(axis, 60)
+    first = wcs_from_orientation(*cam)
+    cam_b = tuple(turn @ v for v in cam)
+    second = wcs_from_orientation(*cam_b)
+    found = PolarAxis()
+    assert lib.astro_polar_find_axis(C.byref(first), C.byref(second), W, H,
+                                     C.byref(found)) == 0
+    err = PolarError()
+    s = Site(round(lat * 1e4), round(lon * 1e4))
+    assert lib.astro_polar_measure(C.byref(second), found.axis_x_q4, found.axis_y_q4,
+                                   C.byref(s), SECONDS, C.byref(err)) == 0
+    moves = PolarMoves()
+    assert lib.astro_polar_plan_moves(C.byref(second), found.axis_x_q4, found.axis_y_q4,
+                                      C.byref(s), SECONDS, C.byref(err), C.byref(moves)) == 0
+    return axis, cam_b, found, err, moves
+
+
+SITES = {"north": SITE, "south": SOUTH_SITE}
+
+
+@pytest.mark.parametrize("where", ["north", "south"])
+@pytest.mark.parametrize("d_alt,d_az", [(0.3, 0.2), (-0.5, -0.4), (0.1, -0.8), (-0.6, 0.5)])
+def test_knob_directions(where, d_alt, d_az):
+    """Raise/lower and left/right (facing the pole) are the same rule at either pole; only the
+    compass word flips: an axis right of the north pole is east of it, right of the south
+    pole it is west."""
+    *_, moves = mount_frames(SITES[where], d_alt, d_az, seed=3)
+    assert moves.raise_ == (d_alt < 0)
+    assert moves.turn_left == (d_az > 0)
+    move_east = (d_az < 0) if where == "north" else (d_az > 0)
+    assert moves.toward_east == move_east
+
+
+@pytest.mark.parametrize("where", ["north", "south"])
+@pytest.mark.parametrize("d_alt,d_az", [(0.3, 0.2), (-0.5, -0.4), (0.1, -0.8)])
+def test_elbow_is_where_the_altitude_knob_takes_the_pole(where, d_alt, d_az):
+    """Physically lower the whole mount (axis and camera) by d_alt about the horizontal line
+    across the axis: the pole must then appear at the elbow."""
+    lib = sky_math()
+    lat, lon = SITES[where]
+    axis, cam, found, err, moves = mount_frames(SITES[where], d_alt, d_az, seed=5)
+    assert moves.has_elbow
+
+    zenith = horizontal_to_j2000(lat, lon, SECONDS, 90, 0)
+    hinge = np.cross(axis, zenith)  # rotating +angle about it raises the axis
+    knob = rotation(hinge, -d_alt)
+    moved = wcs_from_orientation(*(knob @ v for v in cam))
+    pole = PolarError()
+    s = Site(round(lat * 1e4), round(lon * 1e4))
+    assert lib.astro_polar_measure(C.byref(moved), found.axis_x_q4, found.axis_y_q4,
+                                   C.byref(s), SECONDS, C.byref(pole)) == 0
+    assert abs(pole.altitude_error) < 100  # the knob move really fixed the altitude
+    miss = math.hypot(pole.pole_x_q4 - moves.elbow_x_q4, pole.pole_y_q4 - moves.elbow_y_q4) / 16
+    leg = math.hypot(err.pole_x_q4 - moves.elbow_x_q4, err.pole_y_q4 - moves.elbow_y_q4) / 16
+    assert miss < 1.0, (miss, leg)
+    px_per_degree = W * 135 / 35.8 * math.pi / 180  # wcs_from_orientation's default lens
+    assert abs(leg - abs(d_alt) * px_per_degree) < 0.15 * abs(d_alt) * px_per_degree + 0.5

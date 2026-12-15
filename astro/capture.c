@@ -4,6 +4,7 @@
 #include <propvalues.h>
 #include <fio-ml.h>
 #include <gui-common.h>
+#include <menu.h>
 #include <property.h>
 #include <shoot.h>
 #include <vram.h>
@@ -11,6 +12,7 @@
 #include "capture.h"
 #include "sdcard.h"
 #include "state.h"
+#include "worker.h"
 
 #define MAX_BUFFER_WIDTH  4096
 #define MAX_BUFFER_HEIGHT 2160
@@ -19,6 +21,10 @@
 #define PGM_HEADER_BYTES  15
 #define FNV_OFFSET        2166136261u
 #define FNV_PRIME         16777619u
+#define PHOTO_SAVE_MS     120000 /* exposure plus writing; Q ends the wait */
+#define PLAYBACK_STEPS    40     /* 100 ms each, for the review image to be decoded */
+#define PLAYBACK_STABLE   3      /* identical signatures in a row: the image is complete */
+#define MENU_CLOSE_STEPS  30     /* 50 ms each: the menu closes on another task */
 
 static const char *const test_files[TEST_FILES] = {"TEST.PGM",  "TEST1.PGM", "TEST2.PGM",
                                                    "TEST3.PGM", "RAW1.PGM",  "RAW2.PGM"};
@@ -115,4 +121,67 @@ uint32_t astro_playback_signature(void)
         }
     }
     return hash;
+}
+
+/* Waits until the shooting card's file counter moves: the photo is on the card. */
+static int wait_for_new_file(int folder, int file)
+{
+    struct card_info *card = get_shooting_card();
+    for (int waited = 0; waited < PHOTO_SAVE_MS; waited += 100) {
+        if (card->folder_number != folder || card->file_number != file) {
+            return 1;
+        }
+        if (astro_cancel_requested()) {
+            return 0;
+        }
+        msleep(100);
+    }
+    astro_set_status("No new photo on the card");
+    return 0;
+}
+
+int astro_capture_photo(uint8_t *image)
+{
+    if (is_movie_mode()) {
+        astro_set_status("Photo mode needed");
+        return 0;
+    }
+    for (int i = 0; i < MENU_CLOSE_STEPS && gui_menu_shown(); i++) {
+        msleep(50);
+    }
+    exit_play_qr_mode();
+    struct card_info *card = get_shooting_card();
+    int folder = card->folder_number;
+    int file = card->file_number;
+
+    /* The camera's own exposure settings; blocks until it can shoot again. */
+    take_a_pic(0);
+    if (!wait_for_new_file(folder, file)) {
+        return 0;
+    }
+
+    return astro_capture_last_photo(image);
+}
+
+int astro_capture_last_photo(uint8_t *image)
+{
+    for (int i = 0; i < MENU_CLOSE_STEPS && gui_menu_shown(); i++) {
+        msleep(50);
+    }
+    /* Playback opens on the newest photo, in the same 720x480 buffer the gallery solve reads. */
+    enter_play_mode();
+    uint32_t last = 0;
+    int stable = 0;
+    for (int i = 0; i < PLAYBACK_STEPS && stable < PLAYBACK_STABLE; i++) {
+        msleep(100);
+        uint32_t signature = astro_playback_signature();
+        stable = signature && signature == last ? stable + 1 : 0;
+        last = signature;
+    }
+    int ok = stable >= PLAYBACK_STABLE && astro_capture_display(image);
+    exit_play_qr_mode();
+    if (!ok) {
+        astro_set_status("No photo in playback (INFO: plain view)");
+    }
+    return ok;
 }

@@ -48,11 +48,19 @@ static int settle(void)
     return 1;
 }
 
-static int capture(uint8_t *image, int from_test_file)
+static int capture(uint8_t *image, astro_solve_source source)
 {
-    if (from_test_file) {
+    if (source == ASTRO_SOLVE_FROM_FILE) {
         astro_log("Reading %s", astro_test_file_name(astro_cfg_test_image));
         return astro_capture_test_file(image, astro_cfg_test_image);
+    }
+    if (source == ASTRO_SOLVE_FROM_LAST_PHOTO) {
+        astro_log("Reading the newest photo");
+        return astro_capture_last_photo(image);
+    }
+    if (source == ASTRO_SOLVE_FROM_NEW_PHOTO) {
+        astro_log("Taking a photo, hold still");
+        return astro_capture_photo(image);
     }
     if (!astro_liveview_ready()) {
         astro_set_status("Use 1x photo Live View");
@@ -76,13 +84,13 @@ static void fail_with_log(void)
     astro_log_end(FAILURE_HOLD_MS);
 }
 
-void astro_run_solve(int from_test_file)
+void astro_run_solve(astro_solve_source source)
 {
     uint8_t *image = astro_image();
     astro_solve_result result;
 
     astro_log_begin("Astro: plate solve");
-    if (!capture(image, from_test_file)) {
+    if (!capture(image, source)) {
         fail_with_log();
         return;
     }
@@ -100,7 +108,9 @@ void astro_run_solve(int from_test_file)
         return;
     }
     astro_build_overlay(&result, &result_scene);
-    result.source = from_test_file ? ASTRO_REFERENCE_FILE : ASTRO_REFERENCE_LIVEVIEW;
+    result.source = source == ASTRO_SOLVE_FROM_FILE       ? ASTRO_REFERENCE_FILE
+                    : source == ASTRO_SOLVE_FROM_LIVEVIEW ? ASTRO_REFERENCE_LIVEVIEW
+                                                          : ASTRO_REFERENCE_GALLERY;
     astro_remember_solution(&result);
     astro_set_status("Solved %d stars in %d.%02d s", result.sky.matched, result.elapsed_ms / 1000,
                      result.elapsed_ms % 1000 / 10);

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Polar alignment (either pole): find the pole, two solves around the RA axis, then live
- * alt/az adjustment. */
+/* Polar alignment (either pole): find the pole, two solves around the RA axis, then alt/az
+ * adjustment, from Live View or, for skies too faint for it, from photos. */
 #ifndef ASTRO_POLAR_H
 #define ASTRO_POLAR_H
 
@@ -15,6 +15,10 @@ void astro_polar_adjust(void);
 
 /* Worker: live loop measuring tracking drift (RA: tracker speed, Dec: polar error). */
 void astro_polar_drift(void);
+
+/* Key hook while a photo/replay step waits: SET takes the next frame, Q stops. Returns 0 when
+ * it used the key, as a module key handler does. */
+int astro_polar_key(unsigned int key);
 
 /* Developer: A, B, Find and Adjust read ML/ASTRO/POLARA.PGM / POLARB.PGM instead of Live
  * View, once each (QEMU has no sensor). Not saved: off after every restart. */

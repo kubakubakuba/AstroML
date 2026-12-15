@@ -49,6 +49,31 @@ astro_polar_status astro_polar_measure(const astro_wcs *current, int32_t axis_x_
                                        int32_t axis_y_q4, const astro_site *site,
                                        int64_t seconds_since_j2000, astro_polar_error *out);
 
+/*
+ * Which way to turn the knobs, and the arrow split into the two knob moves. Facing the pole
+ * (standing behind the mount), azimuth always grows to the right, so "left"/"right" mean the
+ * same at either pole; in compass terms, left is west in the north and east in the south.
+ *
+ * The reticle (axis pixel) stays put while the knobs move the mount; the pole circle moves.
+ * The altitude knob slides it along the image direction of the zenith, the azimuth knob along
+ * the horizon. The elbow is where the pole lands after the altitude move alone, so the screen
+ * can draw circle -> elbow (altitude) -> reticle (azimuth), each leg shrinking with its knob.
+ */
+typedef struct {
+    int raise;       /* 1: raise the axis, 0: lower it */
+    int turn_left;   /* 1: turn the axis left, 0: right (facing the pole) */
+    int toward_east; /* the same azimuth move in compass terms */
+    int has_elbow;   /* 0 when the pole is not projectable or the directions degenerate */
+    int32_t elbow_x_q4;
+    int32_t elbow_y_q4;
+} astro_polar_moves;
+
+/* From a successful astro_polar_measure with the same arguments. */
+astro_polar_status astro_polar_plan_moves(const astro_wcs *current, int32_t axis_x_q4,
+                                          int32_t axis_y_q4, const astro_site *site,
+                                          int64_t seconds_since_j2000,
+                                          const astro_polar_error *error, astro_polar_moves *out);
+
 typedef struct {
     uint32_t separation; /* frame centre to the pole, 1e-4 degree */
     int in_frame;        /* the pole falls inside the image */

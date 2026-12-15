@@ -12,6 +12,10 @@
 /* Worker: reads the newest JPG/CR2 in the current DCIM folder and stores its GPS fix. */
 void astro_location_read_last_photo(void);
 
+/* Outcome of the last read ("IMG_0042.CR2: no GPS in EXIF", ...), empty before the first. The
+ * read runs with the menu open, which hides its NotifyBox, so the menu shows this instead. */
+const char *astro_location_last_result(void);
+
 /* Returns 0 if no location has been stored yet. */
 int astro_location_site(astro_site *site);
 

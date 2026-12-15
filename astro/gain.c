@@ -9,6 +9,7 @@
 #include <gui-common.h>
 #include <notify_box.h>
 #include <shoot.h>
+#include "draw.h"
 #include "gain.h"
 #include "worker.h"
 
@@ -31,11 +32,11 @@ int astro_gain_ev(void)
 MENU_SELECT_FUNC(astro_gain_select)
 {
     if (astro_busy()) {
-        NotifyBox(2000, "Gain locked while focusing / solving");
+        astro_notify(2000, "Gain locked while focusing / solving");
         return;
     }
     if (is_movie_mode()) {
-        NotifyBox(2000, "Live View gain: photo mode only");
+        astro_notify(2000, "Live View gain: photo mode only");
         return;
     }
     /* One stop per press, stopping at Off and +6 EV instead of wrapping around. */

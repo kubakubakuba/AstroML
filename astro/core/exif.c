@@ -25,21 +25,24 @@
 #define TYPE_RATIONAL     5
 #define EXIF_TIME_CHARS   19
 
+/* Bytes [origin, origin + size) of a TIFF block, whose offsets count from its header. The whole
+ * head has origin 0; a window read further into the file starts at its own origin. */
 typedef struct {
-    const uint8_t *base; /* start of the TIFF header */
+    const uint8_t *base; /* the byte at offset `origin` */
     uint32_t size;
+    uint32_t origin;
     int big_endian;
 } tiff;
 
 static uint16_t get16(const tiff *t, uint32_t at)
 {
-    const uint8_t *p = t->base + at;
+    const uint8_t *p = t->base + (at - t->origin);
     return t->big_endian ? (uint16_t)(p[0] << 8 | p[1]) : (uint16_t)(p[1] << 8 | p[0]);
 }
 
 static uint32_t get32(const tiff *t, uint32_t at)
 {
-    const uint8_t *p = t->base + at;
+    const uint8_t *p = t->base + (at - t->origin);
     if (t->big_endian) {
         return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
     }
@@ -48,7 +51,7 @@ static uint32_t get32(const tiff *t, uint32_t at)
 
 static int in_bounds(const tiff *t, uint32_t at, uint32_t bytes)
 {
-    return at <= t->size && bytes <= t->size - at;
+    return at >= t->origin && at - t->origin <= t->size && bytes <= t->size - (at - t->origin);
 }
 
 typedef struct {
@@ -83,7 +86,7 @@ static int find_tag(const tiff *t, uint32_t ifd, uint16_t tag, ifd_entry *entry)
         entry->type = get16(t, at + 2);
         entry->count = get32(t, at + 4);
         uint32_t size = type_size(entry->type);
-        if (!size || entry->count > t->size / size) {
+        if (!size || entry->count > t->size / size) { /* also keeps size * count in range */
             return 0;
         }
         entry->value_offset = size * entry->count <= 4 ? at + 8 : get32(t, at + 8);
@@ -98,7 +101,7 @@ static int read_ascii(const tiff *t, uint32_t ifd, uint16_t tag, char *out, uint
     if (!find_tag(t, ifd, tag, &e) || e.type != TYPE_ASCII || e.count < length) {
         return 0;
     }
-    memcpy(out, t->base + e.value_offset, length);
+    memcpy(out, t->base + (e.value_offset - t->origin), length);
     out[length] = 0;
     return 1;
 }
@@ -151,7 +154,8 @@ static void read_gps(const tiff *t, uint32_t gps, astro_exif *out)
     if (find_tag(t, gps, TAG_GPS_ALT, &alt) && alt.type == TYPE_RATIONAL && alt.count == 1) {
         uint32_t den = get32(t, alt.value_offset + 4);
         ifd_entry ref;
-        int below = find_tag(t, gps, TAG_GPS_ALT_REF, &ref) && t->base[ref.value_offset] == 1;
+        int below =
+            find_tag(t, gps, TAG_GPS_ALT_REF, &ref) && t->base[ref.value_offset - t->origin] == 1;
         if (den) {
             int32_t metres = (int32_t)(get32(t, alt.value_offset) / den);
             out->altitude_m = below ? -metres : metres;
@@ -175,18 +179,30 @@ static void read_gps(const tiff *t, uint32_t gps, astro_exif *out)
     }
 }
 
-static int parse_tiff(const uint8_t *data, uint32_t size, astro_exif *out)
+/* Byte order from a TIFF header. Returns 0 if it is not one. */
+static int open_tiff(tiff *t, const uint8_t *data, uint32_t size)
 {
-    tiff t = {data, size, 0};
-    char when[EXIF_TIME_CHARS + 1];
-    ifd_entry e;
-
+    t->base = data;
+    t->size = size;
+    t->origin = 0;
+    t->big_endian = 0;
     if (size < TIFF_HEADER) {
         return 0;
     }
     if (!memcmp(data, "MM\0*", 4)) {
-        t.big_endian = 1;
-    } else if (memcmp(data, "II*\0", 4)) {
+        t->big_endian = 1;
+        return 1;
+    }
+    return !memcmp(data, "II*\0", 4);
+}
+
+static int parse_tiff(const uint8_t *data, uint32_t size, astro_exif *out)
+{
+    tiff t;
+    char when[EXIF_TIME_CHARS + 1];
+    ifd_entry e;
+
+    if (!open_tiff(&t, data, size)) {
         return 0;
     }
     uint32_t ifd0 = get32(&t, 4);
@@ -234,4 +250,38 @@ int astro_exif_parse(const uint8_t *data, uint32_t size, astro_exif *out)
         return parse_jpeg(data, size, out);
     }
     return parse_tiff(data, size, out);
+}
+
+int astro_exif_gps_beyond(const uint8_t *head, uint32_t head_size, uint32_t *gps_offset)
+{
+    tiff t;
+    ifd_entry e;
+
+    if (!head || !open_tiff(&t, head, head_size)) {
+        return 0; /* a JPEG's GPS block is always inside its APP1 segment, so in the head */
+    }
+    if (!find_tag(&t, get32(&t, 4), TAG_GPS_IFD, &e) || e.count != 1) {
+        return 0;
+    }
+    *gps_offset = get32(&t, e.value_offset);
+    /* Also when it starts inside the head but its values may run past the end. */
+    return (uint64_t)*gps_offset + ASTRO_EXIF_GPS_WINDOW_BYTES > head_size;
+}
+
+int astro_exif_parse_gps_window(const uint8_t *head, uint32_t head_size, const uint8_t *window,
+                                uint32_t window_size, uint32_t gps_offset, astro_exif *out)
+{
+    tiff byte_order, t;
+
+    out->has_gps = 0;
+    out->has_gps_time = 0;
+    if (!head || !window || !open_tiff(&byte_order, head, head_size)) {
+        return 0;
+    }
+    t.base = window;
+    t.size = window_size;
+    t.origin = gps_offset;
+    t.big_endian = byte_order.big_endian;
+    read_gps(&t, gps_offset, out);
+    return out->has_gps;
 }
