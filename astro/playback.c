@@ -35,8 +35,8 @@ static void paint_prompt(void)
 {
     bmp_fill(COLOR_BLACK, 40, 174, 640, 122);
     bmp_printf(FONT(FONT_LARGE, COLOR_YELLOW, COLOR_BLACK), 56, 183, "Solve this photo?");
-    bmp_printf(FONT(FONT_MED, COLOR_WHITE, COLOR_BLACK), 56, 226, "SET: solve    %s: cancel",
-               astro_q_key());
+    bmp_printf(FONT(FONT_MED, COLOR_WHITE, COLOR_BLACK), 56, 226,
+               "SET: solve    other key: cancel");
     bmp_printf(FONT(FONT_SMALL, COLOR_WHITE, COLOR_BLACK), 56, 260,
                "No sky coordinates or lens settings needed");
 }
@@ -58,8 +58,7 @@ static void paint_results(void)
     bmp_printf(FONT(FONT_MED, COLOR_WHITE, COLOR_BLACK), 16, 43, "RA: %s", pb.result.ra_text);
     bmp_printf(FONT(FONT_MED, COLOR_WHITE, COLOR_BLACK), 16, 72, "Dec: %s", pb.result.dec_text);
     bmp_printf(FONT(FONT_SMALL, COLOR_WHITE, COLOR_BLACK), 12, 450,
-               "SET: frame-match reference  |  %s: hide  |  LEFT/RIGHT: other photo",
-               astro_q_key());
+               "SET: frame-match reference  |  other key: hide  |  LEFT/RIGHT: other photo");
 }
 
 static void draw_prompt(void)
@@ -129,6 +128,9 @@ unsigned int astro_playback_key(unsigned int key)
     if (pb.state != VIEW_IDLE && key == MODULE_KEY_UNPRESS_SET) {
         return 0;
     }
+    /* The prompt opens on SET, not Q: on the 6D, Q in playback also opens Canon's Quick
+     * Control screen, which then takes the confirming SET (QEMU does not show this). Canon
+     * leaves SET unused in single-image playback, so taking it costs nothing. */
     switch (pb.state) {
         case VIEW_PROMPT:
             if (key == MODULE_KEY_PRESS_SET && astro_request(ASTRO_ACTION_SOLVE_PLAYBACK)) {
@@ -138,7 +140,7 @@ unsigned int astro_playback_key(unsigned int key)
                 return 0;
             }
             close_view();
-            return key == MODULE_KEY_Q ? 0 : 1;
+            return 1;
         case VIEW_RESULTS:
             if (key == MODULE_KEY_INFO) {
                 return 1;
@@ -149,7 +151,7 @@ unsigned int astro_playback_key(unsigned int key)
                 return 0;
             }
             close_view();
-            return key == MODULE_KEY_Q ? 0 : 1;
+            return 1;
         case VIEW_RUNNING:
             if (key == MODULE_KEY_Q) {
                 astro_cancel();
@@ -157,7 +159,7 @@ unsigned int astro_playback_key(unsigned int key)
             }
             return 1;
         default:
-            if (key == MODULE_KEY_Q && !astro_busy()) {
+            if (key == MODULE_KEY_PRESS_SET && !astro_busy()) {
                 pb.state = VIEW_PROMPT;
                 draw_prompt();
                 return 0;

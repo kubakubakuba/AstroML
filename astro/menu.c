@@ -320,7 +320,7 @@ static struct menu_entry astro_menu[] = {
         .select = menu_open_submenu,
         .update = status_update,
         .help = "Plate solve a photo or Live View, shown annotated. Q closes it.",
-        .help2 = "Also in playback: Q on a photo, then SET.",
+        .help2 = "Also in playback: SET on a photo, then SET again.",
         .children =
             (struct menu_entry[]){
                 {.name = "Last photo",
